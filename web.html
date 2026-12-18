@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aristocrat Media</title>
+<style>
+:root{color-scheme:dark;--bg:#070707;--pan:#121212;--line:#3d0000;--tx:#fff;--dim:#a8a8a8;--ac:#ff3b3b;--main:#c00;--on:#fff;--bad:#ffb0a0;--ok:#4fd07f;--btn:#1a1a1a;--in:#000;--toast:#242424}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+header{display:flex;gap:8px 24px;align-items:center;flex-wrap:wrap;padding:14px 24px;border-bottom:1px solid var(--line)}
+header b{font-weight:700;font-size:19px;color:var(--ac)}nav{display:flex;flex-wrap:wrap;gap:4px;flex:1}
+button{font:inherit;color:var(--tx);background:var(--btn);border:1px solid var(--line);border-radius:6px;padding:7px 14px;cursor:pointer}
+button:hover{border-color:var(--ac)}button.main{background:var(--main);color:var(--on);border-color:var(--main);font-weight:600}button.danger{color:var(--bad)}
+nav button{background:none;border-color:transparent}nav button[aria-current=true]{background:var(--btn);color:var(--ac)}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+main{max-width:1080px;margin:0 auto;padding:24px}h1{font-size:22px;margin:0 0 16px}h2{font-size:17px;margin:28px 0 8px}
+label{display:block;margin:12px 0}label span{display:block;color:var(--dim);font-size:14px;margin-bottom:4px}
+label.ck{display:flex;gap:8px;align-items:center}label.ck input{width:18px;height:18px}
+input:not([type=checkbox]),select{font:inherit;width:100%;max-width:460px;background:var(--in);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dim{color:var(--dim);font-size:14px}.bad{color:var(--bad)}.ok{color:var(--ok)}
+.item{display:flex;gap:14px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.item>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.item img,.item .ph{width:44px;height:66px;object-fit:cover;border-radius:3px;background:var(--btn);flex:none}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;margin:0}dt{color:var(--dim)}dd{margin:0}
+progress{width:100%;max-width:460px;accent-color:var(--ac)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:var(--in);padding:14px;border-radius:6px;max-height:65vh;overflow:auto}
+dialog{background:var(--pan);color:var(--tx);border:1px solid var(--line);border-radius:10px;width:min(560px,94vw);padding:22px}dialog::backdrop{background:#000a}
+.dirs{max-height:40vh;overflow:auto;margin:10px 0}.dirs button{display:block;width:100%;text-align:left;margin:3px 0}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--toast);padding:10px 18px;border-radius:8px;max-width:90vw}
+@media(max-width:600px){nav{order:3;flex-basis:100%}header b{flex:1}main{padding:16px}.item{flex-wrap:wrap}}
+</style></head><body><header hidden><b>Aristocrat Media</b><nav></nav><button id="out">Выйти</button></header><main></main><dialog></dialog><div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s),main=$('main'),dlg=$('dialog');let token='',tab='home',timer=0,gen=0;
+try{token=localStorage.getItem('am-token')||''}catch(e){}
+function el(t,a,...k){const e=document.createElement(t);for(const n in a||{}){const v=a[n];if(n.startsWith('on'))e[n]=v;else if(n==='cls')e.className=v;else if(n in e&&n!=='list')e[n]=v;else e.setAttribute(n,v)}for(const c of k.flat(9))if(c!=null&&c!==false)e.append(c);return e}
+function fill(e,...k){e.replaceChildren(...k.flat(9).filter(c=>c!=null&&c!==false&&c!==0&&c!==''))}
+function toast(t){const x=$('#toast');x.textContent=t;x.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>x.hidden=true,5000)}
+async function api(m,p,b){const h={Authorization:'MediaBrowser Client="Admin", Device="Browser", DeviceId="'+dev()+'", Version="1", Token="'+token+'"'};if(b!==undefined)h['Content-Type']='application/json';
+ let r;try{r=await fetch(p,{method:m,headers:h,body:b===undefined?undefined:JSON.stringify(b)})}catch(e){throw Error('Сервер не отвечает')}
+ if(r.status===401&&token&&!p.startsWith('/Users/Auth')){setToken('');start();throw Error('Войдите заново')}
+ if(!r.ok)throw Error((await r.text()).trim()||'Ошибка '+r.status);const t=await r.text();return (r.headers.get('Content-Type')||'').includes('json')?JSON.parse(t):t}
+function dev(){try{let d=localStorage.getItem('am-dev');if(!d){d='web'+Math.random().toString(36).slice(2);localStorage.setItem('am-dev',d)}return d}catch(e){return 'web'}}
+function setToken(t){token=t;try{localStorage.setItem('am-token',t)}catch(e){}}
+const act=f=>async e=>{if(e&&e.preventDefault)e.preventDefault();const b=e&&(e.submitter||e.currentTarget);if(b&&b.tagName==='BUTTON')b.disabled=true;try{await f(e)}catch(x){toast(x.message)}finally{if(b)b.disabled=false}};
+function field(t,a){const i=el('input',a);return [el('label',{},el('span',{},t),i),i]}
+function check(t,v){const i=el('input',{type:'checkbox',checked:!!v});return [el('label',{cls:'ck'},i,t),i]}
+function ask(text,yes,f){fill(dlg,el('p',{},text),el('div',{cls:'row'},el('button',{cls:'danger',onclick:act(async()=>{await f();dlg.close()})},yes),el('button',{onclick:()=>dlg.close()},'Отмена')));dlg.showModal()}
+
+async function start(){clearTimeout(timer);gen++;$('header').hidden=true;
+ let s;try{s=await (await fetch('/am/state')).json()}catch(e){fill(main,el('p',{},'Сервер не отвечает. Обновите страницу.'));return}
+ if(s.setup){if(!s.local){fill(main,el('h1',{},'Сервер ещё не настроен'),el('p',{},'Создать администратора можно только на самом сервере: откройте там http://localhost:'+location.port));return}
+  const [a,n]=field('Логин администратора',{required:true,autocomplete:'username'}),[b,p]=field('Пароль, не короче 6 символов',{type:'password',required:true,minLength:6,autocomplete:'new-password'});
+  fill(main,el('h1',{},'Первая настройка'),el('p',{cls:'dim'},'Создайте администратора. Остальных пользователей можно потом перенести из старого Jellyfin.'),el('form',{onsubmit:act(async()=>{await api('POST','/am/setup',{Name:n.value,Pass:p.value});await login(n.value,p.value)})},a,b,el('button',{cls:'main'},'Создать')));return}
+ if(!token){const [a,n]=field('Логин',{required:true,autocomplete:'username'}),[b,p]=field('Пароль',{type:'password',autocomplete:'current-password'});
+  fill(main,el('h1',{},'Вход для администратора'),el('form',{onsubmit:act(()=>login(n.value,p.value))},a,b,el('button',{cls:'main'},'Войти')));return}
+ $('header').hidden=false;show(tab)}
+async function login(n,p){const r=await api('POST','/Users/AuthenticateByName',{Username:n,Pw:p});if(!r.User.Policy.IsAdministrator)throw Error('Эта страница только для администратора. Смотрите фильмы в Adult Soft.');setToken(r.AccessToken);start()}
+const tabs={home:'Обзор',movies:'Фильмы',users:'Пользователи',import:'Перенос из Jellyfin',settings:'Настройки',log:'Журнал'};
+for(const k in tabs)$('nav').append(el('button',{'data-t':k,onclick:()=>show(k)},tabs[k]));
+$('#out').onclick=act(async()=>{await api('POST','/Sessions/Logout',{});setToken('');start()});
+async function show(k){tab=k;clearTimeout(timer);const g=++gen;document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.t===k));
+ try{await pages[k](()=>g===gen)}catch(e){if(g===gen)toast(e.message)}}
+const when=t=>new Date(t*1000).toLocaleString('ru');
+const pages={
+ async home(live){const i=await api('GET','/am/info');if(!live())return;const s=i.scan;
+  fill(main,el('h1',{},'Обзор'),
+   !i.ffmpeg&&el('p',{cls:'bad'},'Рядом с программой нет ffmpeg. Просмотр на телевизоре и телефоне работать не будет, переустановите сервер.'),
+   el('dl',{},el('dt',{},'Фильмов'),el('dd',{},i.movies),el('dt',{},'Актёров'),el('dd',{},i.people),
+    el('dt',{},'Временно недоступны'),el('dd',{cls:i.missing?'bad':''},i.missing),el('dt',{},'Файл не прочитан'),el('dd',{cls:i.broken?'bad':''},i.broken),
+    el('dt',{},'Без NFO'),el('dd',{},i.nonfo),i.pending?[el('dt',{},'Ждут свой файл'),el('dd',{},i.pending+' (история и описание подставятся сами)')]:null,
+    el('dt',{},'Сейчас смотрят'),el('dd',{},i.playing.length?i.playing.join(', '):'никто')),
+   el('h2',{},'Сканирование'),
+   s.running?[el('p',{},s.phase+(s.total?': '+s.done+' из '+s.total:', найдено '+s.found)),el('progress',s.total?{max:s.total,value:s.done}:{})]:[el('p',{cls:'dim'},s.last?'Последнее: '+when(s.last):'Ещё не было'),el('button',{onclick:act(async()=>{await api('POST','/am/scan',{});show('home')})},'Сканировать сейчас')],
+   s.warnings.length?el('details',{},el('summary',{},'Замечания: '+s.warnings.length),s.warnings.map(w=>el('p',{cls:'dim'},w))):null,
+   el('h2',{},'Папки с фильмами'),i.libraries.length?null:el('p',{},'Добавьте папку с фильмами, и они появятся в Adult Soft.'),
+   i.libraries.map(l=>el('div',{cls:'item'},el('div',{},l.Name,el('div',{cls:'dim'},l.Paths.join(' · '))),el('button',{onclick:()=>lib(l)},'Изменить'))),
+   el('p',{},el('button',{cls:i.libraries.length?'':'main',onclick:()=>lib()},'Добавить раздел')));
+  if(s.running||i.import.Running)timer=setTimeout(()=>live()&&!dlg.open?show('home'):0,1500);else timer=setTimeout(()=>live()&&!dlg.open&&show('home'),15000)},
+ async movies(live){const l=await api('GET','/am/movies');if(!live())return;const box=el('div'),q=el('input',{type:'search',placeholder:'Название или папка','aria-label':'Поиск'}),f=el('select',{'aria-label':'Какие показать'},[['','Все'],['missing','Временно недоступны'],['error','Файл не прочитан'],['nonfo','Без NFO']].map(x=>el('option',{value:x[0]},x[1])));
+  const draw=()=>{const t=q.value.toLowerCase(),r=l.filter(m=>(!t||(m.name+m.path).toLowerCase().includes(t))&&(!f.value||(f.value==='nonfo'?!m.nfo:m[f.value])));
+   box.replaceChildren(el('p',{cls:'dim'},'Показано: '+Math.min(r.length,200)+' из '+r.length),...r.slice(0,200).map(m=>el('div',{cls:'item'},m.poster?el('img',{loading:'lazy',alt:'',src:'/Items/'+m.id+'/Images/Primary?maxHeight=140&tag='+m.poster}):el('span',{cls:'ph'}),
+    el('div',{},m.name+(m.year?' ('+m.year+')':''),el('div',{cls:'dim'},m.path),m.missing&&el('div',{cls:'bad'},'Файла нет с '+when(m.since)+'. Вернётся сам, когда файл появится.'),m.error&&el('div',{cls:'bad'},'Пока не прочитан: '+m.error),m.wait&&el('div',{cls:'dim'},'Длительность ещё читается'),!m.nfo&&el('div',{cls:'dim'},'Без NFO')),
+    !m.missing&&el('button',{onclick:act(async()=>{await api('POST','/am/reread/'+m.id,{});toast('Читаю заново')})},'Перечитать'),
+    m.missing&&el('button',{cls:'danger',onclick:()=>ask('Убрать «'+m.name+'» из списка? Если файл снова появится, фильм вернётся вместе с историей.','Убрать',async()=>{await api('DELETE','/am/movie/'+m.id);show('movies')})},'Убрать'))))};
+  q.oninput=f.onchange=draw;fill(main,el('h1',{},'Фильмы'),el('div',{cls:'row'},q,f),box);draw()},
+ async users(live){const l=await api('GET','/am/users');if(!live())return;fill(main,el('h1',{},'Пользователи'),l.map(u=>el('div',{cls:'item'},el('div',{},u.name,el('div',{cls:'dim'},[u.admin&&'администратор',u.disabled&&'отключён',!u.download&&'без скачивания',u.legacy&&'пароль проверит старый Jellyfin при первом входе'].filter(Boolean).join(', '))),el('button',{onclick:()=>user(u)},'Изменить'))),el('p',{},el('button',{cls:'main',onclick:()=>user()},'Добавить')))},
+ async import(live){const i=await api('GET','/am/info');if(!live())return;const m=i.import;
+  if(m.Running){fill(main,el('h1',{},'Перенос из Jellyfin'),el('p',{},m.Step+'…'),el('progress'));timer=setTimeout(()=>live()&&show('import'),1200);return}
+  const [a,s]=field('Адрес старого Jellyfin',{value:i.config.old||'http://localhost:8096',required:true}),[b,n]=field('Логин администратора в старом Jellyfin',{required:true,autocomplete:'off'}),[c,p]=field('Его пароль (не сохраняется)',{type:'password',autocomplete:'off'});
+  fill(main,el('h1',{},'Перенос из Jellyfin'),m.Error&&el('p',{cls:'bad'},'Не получилось: '+m.Error),m.Result&&el('p',{cls:'ok'},m.Result),
+   el('p',{},'Переносятся пользователи, история, избранное, подборки, описания, биографии и фото актрис. Старый Jellyfin только читается, в нём ничего не меняется.'),
+   el('p',{cls:'dim'},'Пароли остаются прежними: при первом входе человека их проверит старый Jellyfin. Поэтому не выключайте его, пока все не войдут хотя бы раз.'),
+   el('form',{onsubmit:act(async()=>{await api('POST','/am/import',{Server:s.value,Name:n.value,Pass:p.value});show('import')})},a,b,c,el('button',{cls:'main'},'Перенести')))},
+ async settings(live){const i=await api('GET','/am/info');if(!live())return;const c=i.config,
+  [a,n]=field('Название сервера',{value:c.name,required:true}),[b,k]=field('Через сколько дней убирать фильмы, у которых пропал файл (0 — никогда)',{type:'number',min:0,value:c.keep}),[d,s]=field('Искать новые фильмы каждые, минут (0 — только вручную)',{type:'number',min:0,value:c.scan}),[e,t]=field('Сколько человек сразу могут смотреть в пониженном качестве (0 — запретить)',{type:'number',min:0,max:8,value:c.trans}),[f,o]=field('Старый Jellyfin для проверки паролей (пусто — не проверять)',{value:c.old});
+  fill(main,el('h1',{},'Настройки'),el('form',{onsubmit:act(async()=>{await api('POST','/am/settings',{Name:n.value,KeepMissingDays:+k.value,ScanMinutes:+s.value,Transcode:+t.value,Server:o.value});toast('Сохранено')})},a,b,d,e,f,el('button',{cls:'main'},'Сохранить')),
+   el('h2',{},'Программа'),el('p',{cls:'dim'},'Версия '+i.version),el('button',{cls:'danger',onclick:()=>ask('Остановить сервер? Просмотр прервётся у всех.','Остановить',async()=>{await api('POST','/am/stop',{});gen++;clearTimeout(timer);fill(main,el('p',{},'Сервер остановлен. Запустить его можно ярлыком Aristocrat Media.'))})},'Остановить сервер'))},
+ async log(live){const t=await api('GET','/am/log');if(!live())return;const p=el('pre',{},t||'Пусто');fill(main,el('h1',{},'Журнал'),p);p.scrollTop=p.scrollHeight}
+};
+function lib(l){const paths=l?[...l.Paths]:[],[a,n]=field('Название раздела',{value:l?l.Name:'Фильмы',required:true}),box=el('div'),browse=el('div');
+ const draw=()=>box.replaceChildren(...paths.map((p,i)=>el('div',{cls:'row'},el('span',{},p),el('button',{type:'button',onclick:()=>{paths.splice(i,1);draw()}},'Убрать'))));
+ const go=async p=>{const r=await api('GET','/am/dir?path='+encodeURIComponent(p));fill(browse,el('p',{cls:'dim'},r.path||'Выберите диск'),el('div',{cls:'dirs'},r.path&&el('button',{type:'button',onclick:act(()=>go(r.up))},'⬑ Назад'),r.dirs.map(d=>el('button',{type:'button',onclick:act(()=>go(d.path))},d.name))),r.path&&el('button',{type:'button',onclick:()=>{if(!paths.includes(r.path))paths.push(r.path);browse.replaceChildren();draw()}},'Выбрать эту папку'))};
+ draw();fill(dlg,el('h1',{},l?'Раздел':'Новый раздел'),el('form',{onsubmit:act(async()=>{if(!paths.length)throw Error('Выберите папку с фильмами');await api('POST','/am/library',{ID:l?l.ID:'',Name:n.value,Paths:paths});dlg.close();show('home')})},a,box,el('p',{},el('button',{type:'button',onclick:act(()=>go(''))},'Добавить папку…')),browse,el('div',{cls:'row'},el('button',{cls:'main'},'Сохранить'),el('button',{type:'button',onclick:()=>dlg.close()},'Отмена'),l&&el('button',{type:'button',cls:'danger',onclick:()=>ask('Удалить раздел «'+l.Name+'»? Сами файлы останутся на месте.','Удалить',async()=>{await api('DELETE','/am/library/'+l.ID);show('home')})},'Удалить раздел'))));dlg.open||dlg.showModal()}
+function user(u){u=u||{name:'',download:true};const [a,n]=field('Логин',{value:u.name,required:true,autocomplete:'off'}),[b,p]=field(u.id?'Новый пароль (пусто — не менять)':'Пароль',{type:'password',autocomplete:'new-password'}),[c,ad]=check('Администратор',u.admin),[d,dl]=check('Можно скачивать фильмы',u.download),[e,ds]=check('Отключён',u.disabled);
+ fill(dlg,el('h1',{},u.id?'Пользователь':'Новый пользователь'),el('form',{onsubmit:act(async()=>{await api('POST','/am/user',{ID:u.id||'',Name:n.value,Pass:p.value,Admin:ad.checked,Disabled:ds.checked,Download:dl.checked});dlg.close();show('users')})},a,b,c,d,u.id&&!u.me&&e,el('div',{cls:'row'},el('button',{cls:'main'},'Сохранить'),el('button',{type:'button',onclick:()=>dlg.close()},'Отмена'),u.id&&!u.me&&el('button',{type:'button',cls:'danger',onclick:()=>ask('Удалить пользователя «'+u.name+'» вместе с его историей?','Удалить',async()=>{await api('DELETE','/am/user/'+u.id);show('users')})},'Удалить'))));dlg.showModal()}
+start();
+</script></body></html>
