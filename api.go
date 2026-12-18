@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -59,6 +60,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	low = strings.TrimPrefix(low, "emby/")
+	if strings.HasPrefix(low, "srv/") && a.mgr != nil && a.id == "" {
+		a.other(w, r, p)
+		return
+	}
 	s := strings.Split(low, "/")
 	q := map[string]string{}
 	for k, v := range r.URL.Query() {
@@ -106,6 +111,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u := a.userOf(i.token)
+	if v, ok := r.Context().Value(adminKey{}).(*User); ok {
+		u = v // запрос пришёл со страницы основного сервера
+	}
 	if u == nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -310,6 +318,38 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.NotFound(w, r)
+}
+
+type adminKey struct{}
+
+// other — страница основного сервера управляет дополнительным: /srv/<id>/…
+func (a *App) other(w http.ResponseWriter, r *http.Request, p string) {
+	s := strings.SplitN(p, "/", 3)
+	if len(s) < 3 {
+		http.NotFound(w, r)
+		return
+	}
+	t := a.mgr.app(strings.ToLower(s[1]))
+	if t == nil {
+		http.Error(w, "Этот сервер сейчас не работает", 404)
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.Path, r2.URL.RawPath = "/"+s[2], ""
+	if low := strings.ToLower(s[2]); !(r.Method == "GET" && strings.HasPrefix(low, "items/") && strings.Contains(low, "/images/")) {
+		q := map[string]string{}
+		u := a.userOf(readAuth(r, q).token)
+		if u == nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		if !u.Admin {
+			http.Error(w, "нужны права администратора", 403)
+			return
+		}
+		r2 = r2.WithContext(context.WithValue(r.Context(), adminKey{}, u))
+	}
+	t.ServeHTTP(w, r2)
 }
 
 // ---------- Каталог ----------

@@ -222,6 +222,7 @@ type Store struct {
 	dirty  bool
 	people map[string]*personInfo
 	saveMu sync.Mutex
+	closed bool
 }
 
 func newID() string {
@@ -311,6 +312,9 @@ func openStore(dir string) (*Store, error) {
 func (s *Store) save() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	if s.closed {
+		return nil
+	}
 	s.mu.Lock()
 	if !s.dirty {
 		s.mu.Unlock()
@@ -343,6 +347,15 @@ func (s *Store) save() error {
 		s.dirty = true
 		s.mu.Unlock()
 	}
+	return err
+}
+
+// close сохраняет базу в последний раз
+func (s *Store) close() error {
+	err := s.save()
+	s.saveMu.Lock()
+	s.closed = true
+	s.saveMu.Unlock()
 	return err
 }
 

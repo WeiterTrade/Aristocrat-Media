@@ -90,7 +90,7 @@ func (h *HLS) list() []*hlsSession {
 }
 
 func (h *HLS) janitor() {
-	for range time.Tick(time.Second) {
+	h.a.every(time.Second, func() {
 		for _, s := range h.list() {
 			s.mu.Lock()
 			idle := time.Since(s.last)
@@ -108,7 +108,7 @@ func (h *HLS) janitor() {
 				h.close(s)
 			}
 		}
-	}
+	})
 }
 
 func (h *HLS) close(s *hlsSession) {
@@ -512,7 +512,11 @@ func (h *HLS) slot(me *hlsSession) error {
 		return fmt.Errorf("перекодирование выключено в настройках сервера")
 	}
 	busy := 0
-	for _, s := range h.list() {
+	all := h.list()
+	if h.a.mgr != nil {
+		all = h.a.mgr.sessions(h.a, all) // процессор один на все серверы
+	}
+	for _, s := range all {
 		if s == me || !s.opt.trans {
 			continue
 		}

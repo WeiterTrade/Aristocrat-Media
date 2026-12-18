@@ -2,10 +2,25 @@
 
 package main
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
+
+const hasTray = false
 
 func quiet(c *exec.Cmd) {}
 
 func roots() []string { return []string{"/"} }
 
-func openBrowser(u string) { _ = exec.Command("xdg-open", u).Start() }
+func openWindow(u string) { _ = exec.Command("xdg-open", u).Start() }
+
+func alert(string) {}
+
+func autostart() bool { return false }
+
+func setAutostart(on, tray bool) error { return errors.New("доступно только в Windows") }
+
+func trayRun(*Manager) {}
+
+func trayStop() {}

@@ -19,14 +19,21 @@ import (
 
 var version = "dev"
 
+// App — один сервер: база, сканер, просмотр и порт
 type App struct {
-	st  *Store
-	sc  *Scanner
-	hls *HLS
-	lim limiter
-	qc  quicks
-	imp importer
-	off sync.Once
+	st    *Store
+	sc    *Scanner
+	hls   *HLS
+	lim   limiter
+	qc    quicks
+	imp   importer
+	mgr   *Manager
+	id    string // пусто — основной
+	quit  chan struct{}
+	once  sync.Once
+	srvMu sync.Mutex
+	srv   *http.Server
+	port  int
 }
 
 var (
@@ -50,24 +57,45 @@ func logf(f string, v ...any) {
 
 func logTail() string { logMu.Lock(); defer logMu.Unlock(); return strings.Join(logMem, "\n") }
 
-func (a *App) shutdown() {
-	a.off.Do(func() {
-		logf("Сервер останавливается")
-		a.hls.closeAll()
-		if err := a.st.save(); err != nil {
-			logf("База не сохранена: %v", err)
-		}
-		os.Exit(0)
-	})
+// running ищет уже запущенную программу с этой же папкой данных
+func running(dir string) int {
+	var v struct {
+		Port int
+		ID   string
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil || json.Unmarshal(b, &v) != nil || v.Port == 0 {
+		return 0
+	}
+	c := http.Client{Timeout: 5 * time.Second}
+	r, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/am/open", v.Port))
+	if err != nil {
+		return 0
+	}
+	defer r.Body.Close()
+	var o struct{ App, ID string }
+	if json.NewDecoder(r.Body).Decode(&o) != nil || o.App != "AristocratMedia" || o.ID != v.ID {
+		return 0
+	}
+	return v.Port
 }
 
 func main() {
-	port := flag.Int("port", 8097, "порт")
+	port := flag.Int("port", 0, "порт (по умолчанию — из настроек)")
 	data := flag.String("data", "", "папка данных")
-	auto := flag.Bool("autostart", false, "запуск вместе с Windows, без окна браузера")
+	auto := flag.Bool("autostart", false, "запуск вместе с Windows: сразу в трей, без окна")
+	quit := flag.Bool("quit", false, "остановить работающую программу")
+	setAuto := flag.String("set-autostart", "", "on — запускать вместе с Windows в трее, window — с окном, off — не запускать")
 	flag.Parse()
 	debug.SetGCPercent(50) // память важнее скорости
 
+	if *setAuto != "" {
+		if err := setAutostart(*setAuto != "off", *setAuto != "window"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *data == "" {
 		c, err := os.UserConfigDir()
 		if err != nil {
@@ -75,27 +103,28 @@ func main() {
 		}
 		*data = filepath.Join(c, "AristocratMedia")
 	}
-	_ = os.MkdirAll(*data, 0o755)
-	home := fmt.Sprintf("http://localhost:%d/", *port)
-
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
-	if err != nil {
-		// Уже запущен? Тогда просто открываем его страницу
-		c := http.Client{Timeout: 5 * time.Second}
-		if r, e := c.Get(home + "am/open"); e == nil {
-			var v struct{ App string }
-			_ = json.NewDecoder(r.Body).Decode(&v)
-			r.Body.Close()
-			if v.App == "AristocratMedia" {
-				if !*auto {
-					openBrowser(home)
-				}
-				return
-			}
-		}
-		_ = os.WriteFile(filepath.Join(*data, "ошибка.txt"), []byte(fmt.Sprintf("Порт %d занят другой программой: %v\r\n", *port, err)), 0o644)
-		fmt.Fprintln(os.Stderr, err)
+	if err := os.MkdirAll(*data, 0o755); err != nil {
+		alert("Не удалось создать папку данных: " + err.Error())
 		os.Exit(1)
+	}
+	if p := running(*data); p != 0 {
+		base := fmt.Sprintf("http://localhost:%d/", p)
+		if *quit {
+			r, _ := http.NewRequest("POST", base+"am/quit", nil)
+			r.Header.Set("X-Aristocrat-Quit", "1")
+			if res, err := http.DefaultClient.Do(r); err == nil {
+				res.Body.Close()
+			}
+			for i := 0; i < 50 && running(*data) != 0; i++ {
+				time.Sleep(200 * time.Millisecond)
+			}
+		} else if !*auto {
+			openWindow(base)
+		}
+		return
+	}
+	if *quit {
+		return
 	}
 
 	lf := filepath.Join(*data, "log.txt")
@@ -104,37 +133,61 @@ func main() {
 		_ = os.Rename(lf, lf+".old")
 	}
 	logFile, _ = os.OpenFile(lf, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	st, err := openStore(*data)
-	if err != nil {
+	fatal := func(err error) {
 		logf("Запуск невозможен: %v", err)
-		_ = os.WriteFile(filepath.Join(*data, "ошибка.txt"), []byte(err.Error()), 0o644)
+		if !*auto {
+			alert("Запуск невозможен: " + err.Error())
+		}
 		os.Exit(1)
 	}
-	a := &App{st: st}
-	a.hls = newHLS(a)
-	a.sc = &Scanner{a: a}
-	logf("Aristocrat Media %s, порт %d", version, *port)
+	m := &Manager{dir: *data, ext: map[string]*App{}, errs: map[string]string{}}
+	if err := m.load(); err != nil {
+		fatal(err)
+	}
+	want := m.cfg.Port
+	if *port != 0 {
+		want = *port
+	}
+	var ln net.Listener
+	var err error
+	for p := want; p < want+20; p++ { // порт занят — запускаемся на соседнем, чтобы настройки открылись
+		used := false
+		for _, c := range m.cfg.Servers {
+			used = used || c.Port == p
+		}
+		if used && p != want {
+			continue
+		}
+		if ln, err = listen(p); err == nil {
+			if p != want {
+				m.note = fmt.Sprintf("Порт %d занят другой программой, поэтому сервер временно работает на порту %d. Adult Soft его не найдёт, пока порт не освободится или вы не выберете другой в настройках.", want, p)
+				logf("%s", m.note)
+			}
+			break
+		}
+	}
+	if err != nil {
+		fatal(err)
+	}
+	if m.main, err = newApp(*data, m); err != nil {
+		fatal(err)
+	}
+	m.main.serve(ln)
+	m.mark()
+	logf("Aristocrat Media %s, порт %d", version, m.main.getPort())
 	if tool("ffmpeg") == "" || tool("ffprobe") == "" {
 		logf("Не найден ffmpeg/ffprobe: просмотр на Android и сведения о файлах работать не будут")
 	}
-	go func() {
-		for range time.Tick(10 * time.Second) {
-			if err := st.save(); err != nil {
-				logf("База не сохранена: %v", err)
-			}
-		}
-	}()
-	go a.trimCache()
-	go a.sc.loop()
+	m.startAll()
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		<-c
-		a.shutdown()
+		m.shutdown()
 	}()
 	if !*auto {
-		go openBrowser(home)
+		go openWindow(m.url())
 	}
-	srv := &http.Server{Handler: a, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 18}
-	logf("Остановка: %v", srv.Serve(ln))
+	trayRun(m) // на Windows — значок у часов; работает, пока не выбран «Выход»
+	select {}
 }

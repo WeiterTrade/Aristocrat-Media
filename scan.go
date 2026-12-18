@@ -67,7 +67,7 @@ func (s *Scanner) start(force bool) {
 			s.mu.Unlock()
 			s.run(f)
 			s.mu.Lock()
-			if !s.again {
+			if !s.again || s.a.stopped() {
 				s.st.Running = false
 				s.st.Phase = ""
 				s.st.Last = time.Now()
@@ -81,32 +81,38 @@ func (s *Scanner) start(force bool) {
 
 // loop — автоматическое сканирование и ожидание отключённого диска
 func (s *Scanner) loop() {
-	time.Sleep(3 * time.Second)
+	select {
+	case <-s.a.quit:
+		return
+	case <-time.After(3 * time.Second):
+	}
 	s.start(false)
-	for range time.Tick(time.Minute) {
-		st := s.status()
-		if st.Running {
-			continue
-		}
-		s.a.st.mu.RLock()
-		every := s.a.st.d.Config.ScanMinutes
-		s.a.st.mu.RUnlock()
-		if every > 0 && time.Since(st.Last) > time.Duration(every)*time.Minute {
+	s.a.every(time.Minute, s.tick)
+}
+
+func (s *Scanner) tick() {
+	st := s.status()
+	if st.Running {
+		return
+	}
+	s.a.st.mu.RLock()
+	every := s.a.st.d.Config.ScanMinutes
+	s.a.st.mu.RUnlock()
+	if every > 0 && time.Since(st.Last) > time.Duration(every)*time.Minute {
+		s.start(false)
+		return
+	}
+	s.mu.Lock()
+	var off []string
+	for p := range s.offline {
+		off = append(off, p)
+	}
+	s.mu.Unlock()
+	for _, p := range off {
+		if l, err := os.ReadDir(p); err == nil && len(l) > 0 {
+			logf("Папка снова доступна: %s", p)
 			s.start(false)
-			continue
-		}
-		s.mu.Lock()
-		var off []string
-		for p := range s.offline {
-			off = append(off, p)
-		}
-		s.mu.Unlock()
-		for _, p := range off {
-			if l, err := os.ReadDir(p); err == nil && len(l) > 0 {
-				logf("Папка снова доступна: %s", p)
-				s.start(false)
-				break
-			}
+			return
 		}
 	}
 }
@@ -143,6 +149,9 @@ type foundFile struct {
 }
 
 func (s *Scanner) walk(dir string, depth int, failed map[string]bool, visit func(*dirFiles)) {
+	if s.a.stopped() {
+		return
+	}
 	ents, err := retryRead(func() ([]os.DirEntry, error) { return os.ReadDir(dir) })
 	if err != nil {
 		failed[pathKey(dir)] = true
@@ -270,6 +279,9 @@ func (s *Scanner) run(force bool) {
 	s.offline = offline
 	s.mu.Unlock()
 
+	if s.a.stopped() {
+		return // обход прерван: делать выводы о пропавших нельзя
+	}
 	inFailed := func(p string) bool {
 		for k := pathKey(p); ; {
 			if failed[k] {
@@ -300,6 +312,9 @@ func (s *Scanner) run(force bool) {
 		return known[pathKey(filepath.Join(found[i].dir.path, found[i].name))] == nil && known[pathKey(filepath.Join(found[j].dir.path, found[j].name))] != nil
 	})
 	for _, f := range found {
+		if s.a.stopped() {
+			return
+		}
 		s.update(f, known, &gone, okRoots, force)
 		s.set(func(x *ScanStatus) { x.Done++ })
 	}
@@ -352,7 +367,7 @@ func (s *Scanner) run(force bool) {
 		s.mu.Lock()
 		again := s.again
 		s.mu.Unlock()
-		if again {
+		if again || s.a.stopped() {
 			break // пришёл новый запрос: сначала найдём новые фильмы
 		}
 		s.a.probeMovie(m.ID)

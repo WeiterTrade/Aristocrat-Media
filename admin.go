@@ -61,7 +61,15 @@ func (a *App) adminPublic(w http.ResponseWriter, r *http.Request, low string) bo
 		writeJSON(w, M{"setup": setup, "local": local(r), "version": version})
 		return true
 	case "am/open": // второй запуск программы: просто показать окно
-		writeJSON(w, M{"app": "AristocratMedia"})
+		writeJSON(w, M{"app": "AristocratMedia", "id": a.serverID()})
+		return true
+	case "am/quit": // из установщика; с чужой страницы такой заголовок не отправить
+		if a.mgr == nil || a.id != "" || r.Method != "POST" || !local(r) || r.Header.Get("X-Aristocrat-Quit") == "" {
+			http.Error(w, "forbidden", 403)
+			return true
+		}
+		w.WriteHeader(204)
+		go func() { time.Sleep(200 * time.Millisecond); a.mgr.shutdown() }()
 		return true
 	case "am/setup":
 		// Первого администратора можно создать только на самом сервере — не из интернета
@@ -104,6 +112,15 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 	id := ""
 	if len(s) > 2 {
 		id = s[2]
+	}
+	switch op {
+	case "servers", "server", "multi", "autostart", "stop":
+		if a.mgr == nil || a.id != "" {
+			http.NotFound(w, r)
+			return
+		}
+		a.mgr.admin(w, r, s)
+		return
 	}
 	var b struct {
 		ID, Name, Pass, Server                  string
@@ -236,13 +253,13 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		a.sc.start(true)
 		done()
 	case "POST settings":
-		if b.Name == "" || b.KeepMissingDays < 0 || b.ScanMinutes < 0 || b.Transcode < 0 || b.Transcode > 8 {
+		if b.KeepMissingDays < 0 || b.ScanMinutes < 0 || b.Transcode < 0 || b.Transcode > 8 {
 			bad("Проверьте значения")
 			return
 		}
 		a.st.change(false, func(d *Data) {
 			c := &d.Config
-			c.ServerName, c.KeepMissingDays, c.ScanMinutes, c.MaxTranscodes, c.OldServer = b.Name, b.KeepMissingDays, b.ScanMinutes, b.Transcode, strings.TrimSpace(b.Server)
+			c.KeepMissingDays, c.ScanMinutes, c.MaxTranscodes, c.OldServer = b.KeepMissingDays, b.ScanMinutes, b.Transcode, strings.TrimSpace(b.Server)
 		})
 		done()
 	case "GET movies":
@@ -372,9 +389,6 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 	case "GET log":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprint(w, logTail())
-	case "POST stop":
-		w.WriteHeader(204)
-		go func() { time.Sleep(300 * time.Millisecond); a.shutdown() }()
 	default:
 		http.NotFound(w, r)
 	}

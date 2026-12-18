@@ -112,7 +112,7 @@ func (a *App) trimCache() {
 		s int64
 		t time.Time
 	}
-	for {
+	work := func() {
 		var l []fi
 		total := int64(0)
 		_ = filepath.Walk(filepath.Join(a.st.dir, "cache"), func(p string, i os.FileInfo, err error) error {
@@ -131,8 +131,9 @@ func (a *App) trimCache() {
 				total -= f.s
 			}
 		}
-		time.Sleep(12 * time.Hour)
 	}
+	work()
+	a.every(12*time.Hour, work)
 }
 
 // readUpload принимает картинку как Jellyfin (base64) или обычными байтами
