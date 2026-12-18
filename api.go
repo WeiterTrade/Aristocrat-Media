@@ -31,7 +31,7 @@ func (a *App) serverID() string {
 
 func (a *App) userDto(u *User) M {
 	return M{"Id": u.ID, "Name": u.Name, "ServerId": a.serverID(), "HasPassword": true, "HasConfiguredPassword": true,
-		"Policy":        M{"IsAdministrator": u.Admin, "IsDisabled": u.Disabled, "EnableContentDownloading": !u.NoLoad, "EnableMediaPlayback": true, "EnableAllFolders": true},
+		"Policy":        M{"IsAdministrator": u.Admin, "IsDisabled": u.Disabled, "EnableContentDownloading": u.canLoad(), "EnableMediaPlayback": u.canPlay(), "EnableVideoPlaybackTranscoding": u.canTrans(), "EnableAllFolders": u.Admin || u.Libs == nil},
 		"Configuration": M{"PlayDefaultAudioTrack": true}}
 }
 
@@ -104,7 +104,25 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.quick(w, r, at(1), q, nil)
 		return
 	case get && s[0] == "items" && at(2) == "images":
-		a.image(w, r, at(1), at(3), q)
+		a.image(w, r, at(1), at(3), at(4), q)
+		return
+	case get && s[0] == "users" && at(2) == "images":
+		a.st.mu.RLock()
+		var im *Img
+		if x := a.st.d.Users[strings.ReplaceAll(at(1), "-", "")]; x != nil {
+			im = x.Avatar
+		}
+		a.st.mu.RUnlock()
+		if im == nil {
+			http.NotFound(w, r)
+			return
+		}
+		a.serveImage(w, r, *im, 0, 0)
+		return
+	case r.Method == "OPTIONS" && s[0] == "videos": // Chromecast
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Range, Content-Type")
+		w.WriteHeader(204)
 		return
 	case s[0] == "am" && a.adminPublic(w, r, low):
 		return
@@ -115,16 +133,19 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u = v // запрос пришёл со страницы основного сервера
 	}
 	if u == nil {
+		u = a.adopt(i, clientIP(r))
+	}
+	if u == nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	// Чужие данные видит только администратор
 	uid := u.ID
 	if x := strings.ReplaceAll(strings.ToLower(q["userid"]), "-", ""); x != "" && u.Admin {
-		uid = x
+		uid = a.realID(x)
 	}
 	if s[0] == "users" && len(at(1)) >= 32 {
-		x := strings.ReplaceAll(at(1), "-", "")
+		x := a.realID(strings.ReplaceAll(at(1), "-", ""))
 		if x != u.ID && !u.Admin {
 			http.Error(w, "forbidden", 403)
 			return
@@ -139,7 +160,43 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := func() { w.WriteHeader(http.StatusNoContent) }
 
+	edit := func() bool {
+		if !u.canEdit() {
+			http.Error(w, "нет права на редактирование", 403)
+		}
+		return u.canEdit()
+	}
+	// Фильм из раздела, который пользователю не разрешён, для него не существует
+	if s[0] == "items" || s[0] == "videos" || s[0] == "edit" || s[0] == "userfavoriteitems" || s[0] == "userplayeditems" {
+		if m, ok := a.snap(strings.ReplaceAll(at(1), "-", "")); ok && !u.sees(&m) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	if s[0] == "videos" && get || s[0] == "items" && at(2) == "playbackinfo" {
+		if !u.canPlay() {
+			http.Error(w, "просмотр отключён администратором", 403)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range")
+	}
 	switch s[0] {
+	case "me":
+		a.me(w, r, s, u, i)
+		return
+	case "party":
+		if !u.canParty() {
+			http.Error(w, "совместный просмотр отключён администратором", 403)
+			return
+		}
+		a.party(w, r, s, q, u)
+		return
+	case "edit":
+		if edit() {
+			a.editor(w, r, strings.ReplaceAll(at(1), "-", ""))
+		}
+		return
 	case "am":
 		if admin() {
 			a.admin(w, r, s, q, u)
@@ -173,16 +230,16 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "userviews":
-		a.views(w, uid)
+		a.views(w, u)
 		return
 	case "persons":
 		if get && at(1) == "" {
-			a.persons(w, q, uid)
+			a.persons(w, q, u)
 			return
 		}
 	case "genres", "studios", "musicgenres":
 		if get {
-			a.facets(w, s[0])
+			a.facets(w, s[0], u)
 			return
 		}
 	case "shows":
@@ -197,7 +254,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if get && (at(1) == "mediafolders" || at(1) == "virtualfolders") {
-			a.views(w, uid)
+			a.views(w, u)
 			return
 		}
 	case "userfavoriteitems", "userplayeditems":
@@ -238,18 +295,18 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, a.userDto(&c))
 			return
 		case get && at(2) == "views":
-			a.views(w, uid)
+			a.views(w, u)
 			return
 		case get && at(2) == "items" && at(3) == "resume":
 			q["filters"], q["includeitemtypes"] = "IsResumable", "Movie"
 			q["sortby"], q["sortorder"] = "DatePlayed", "Descending"
-			a.items(w, q, uid)
+			a.items(w, q, uid, u)
 			return
 		case get && at(2) == "items" && at(3) == "":
-			a.items(w, q, uid)
+			a.items(w, q, uid, u)
 			return
 		case get && at(2) == "items":
-			a.one(w, r, at(3), uid)
+			a.one(w, r, at(3), uid, u)
 			return
 		case (at(2) == "favoriteitems" || at(2) == "playeditems") && at(3) != "" && (post || r.Method == "DELETE"):
 			a.mark(w, r, uid, at(3), at(2) == "favoriteitems", post)
@@ -259,10 +316,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := strings.ReplaceAll(at(1), "-", "")
 		switch {
 		case get && id == "":
-			a.items(w, q, uid)
+			a.items(w, q, uid, u)
 			return
 		case get && at(2) == "":
-			a.one(w, r, id, uid)
+			a.one(w, r, id, uid, u)
 			return
 		case post && at(2) == "playbackinfo":
 			a.playback(w, r, id)
@@ -271,7 +328,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.playback(w, r, id)
 			return
 		case get && (at(2) == "download" || at(2) == "file"):
-			if u.NoLoad {
+			if !u.canLoad() {
 				http.Error(w, "скачивание запрещено", 403)
 				return
 			}
@@ -284,12 +341,12 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		case post && at(2) == "":
-			if admin() {
+			if edit() {
 				a.edit(w, r, id)
 			}
 			return
 		case at(2) == "images" && (post || r.Method == "DELETE"):
-			if admin() {
+			if edit() {
 				a.setImage(w, r, id, at(3), post)
 			}
 			return
@@ -305,7 +362,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.file(w, r, id, false)
 			return
 		case get && (at(2) == "master.m3u8" || at(2) == "main.m3u8"):
-			a.m3u8(w, r, id, at(2) == "master.m3u8", q, i)
+			a.m3u8(w, r, id, at(2) == "master.m3u8", q, i, u)
 			return
 		case get && at(2) == "hls1":
 			n, err := strconv.Atoi(strings.TrimSuffix(at(4), ".ts"))
@@ -313,7 +370,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			a.segment(w, r, id, n, q, i)
+			a.segment(w, r, id, n, q, i, u)
 			return
 		}
 	}
@@ -354,10 +411,13 @@ func (a *App) other(w http.ResponseWriter, r *http.Request, p string) {
 
 // ---------- Каталог ----------
 
-func (a *App) views(w http.ResponseWriter, uid string) {
+func (a *App) views(w http.ResponseWriter, u *User) {
 	a.st.mu.RLock()
 	out := []M{}
 	for _, l := range a.st.d.Config.Libraries {
+		if !u.sees(&Movie{LibID: l.ID}) {
+			continue
+		}
 		out = append(out, M{"Id": l.ID, "Name": l.Name, "Type": "CollectionFolder", "CollectionType": "movies", "IsFolder": true, "ServerId": a.st.d.Config.ServerID,
 			"ImageTags": M{}, "BackdropImageTags": []string{}})
 	}
@@ -427,7 +487,7 @@ type row struct {
 	r  int
 }
 
-func (a *App) items(w http.ResponseWriter, q map[string]string, uid string) {
+func (a *App) items(w http.ResponseWriter, q map[string]string, uid string, u *User) {
 	set := func(k, sep string) map[string]bool {
 		if q[k] == "" {
 			return nil
@@ -449,7 +509,7 @@ func (a *App) items(w http.ResponseWriter, q map[string]string, uid string) {
 	types := set("includeitemtypes", ",")
 	out := []M{}
 	if types["boxset"] {
-		list := a.boxsets()
+		list := a.boxsets(u)
 		total := len(list)
 		for i, s := range list {
 			if i >= start && (limit <= 0 || len(out) < limit) {
@@ -462,18 +522,20 @@ func (a *App) items(w http.ResponseWriter, q map[string]string, uid string) {
 		}
 	}
 	if types["person"] && !types["movie"] {
-		a.personsLocked(w, q)
+		a.personsLocked(w, q, u)
 		return
 	}
 	if ids := set("ids", ","); ids != nil {
 		for _, raw := range strings.Split(q["ids"], ",") {
 			id := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "")
 			if m := a.st.d.Movies[id]; m != nil {
-				out = append(out, a.movieDto(m, uid, full))
+				if u.sees(m) {
+					out = append(out, a.movieDto(m, uid, full))
+				}
 			} else if p := a.personDto(id); p != nil {
 				out = append(out, p)
 			} else {
-				for _, s := range a.boxsets() {
+				for _, s := range a.boxsets(u) {
 					if s["Id"] == id {
 						out = append(out, s)
 					}
@@ -502,6 +564,9 @@ func (a *App) items(w http.ResponseWriter, q map[string]string, uid string) {
 	term := searchNorm(q["searchterm"])
 	var rows []row
 	for _, m := range a.st.d.Movies {
+		if !u.sees(m) {
+			continue
+		}
 		x := row{m: m, mt: m.meta(), ud: a.st.d.UD[uid][m.ID]}
 		if parent != "" {
 			if isLib && m.LibID != parent {
@@ -724,7 +789,11 @@ func (a *App) movieDto(m *Movie, uid string, full bool) M {
 			if n == "" {
 				n = fmt.Sprintf("Сцена %d", i+1)
 			}
-			ch = append(ch, M{"StartPositionTicks": int64(c.Start * ticks), "Name": n})
+			x := M{"StartPositionTicks": int64(c.Start * ticks), "Name": n}
+			if t := m.sceneTag(i); t != "" {
+				x["ImageTag"] = t
+			}
+			ch = append(ch, x)
 		}
 	}
 	r["Chapters"] = ch
@@ -773,7 +842,7 @@ func (a *App) source(m *Movie) M {
 	return s
 }
 
-func (a *App) boxsets() []M {
+func (a *App) boxsets(u *User) []M {
 	type bs struct {
 		name  string
 		added time.Time
@@ -782,6 +851,9 @@ func (a *App) boxsets() []M {
 	}
 	m := map[string]*bs{}
 	for _, x := range a.st.d.Movies {
+		if !u.sees(x) {
+			continue
+		}
 		for _, s := range x.sets() {
 			b := m[setID(s)]
 			if b == nil {
@@ -839,17 +911,20 @@ func (a *App) personDto(id string) M {
 	return r
 }
 
-func (a *App) persons(w http.ResponseWriter, q map[string]string, uid string) {
+func (a *App) persons(w http.ResponseWriter, q map[string]string, u *User) {
 	a.st.mu.RLock()
 	defer a.st.mu.RUnlock()
-	a.personsLocked(w, q)
+	a.personsLocked(w, q, u)
 }
 
-func (a *App) personsLocked(w http.ResponseWriter, q map[string]string) {
+func (a *App) personsLocked(w http.ResponseWriter, q map[string]string, u *User) {
 	term := searchNorm(q["searchterm"])
 	types := strings.Split(strings.ToLower(q["persontypes"]), ",")
 	var ids []string
 	for id, p := range a.st.people {
+		if !a.seesPerson(p, u) {
+			continue
+		}
 		if term != "" && !strings.Contains(searchNorm(p.Name), term) {
 			continue
 		}
@@ -882,10 +957,26 @@ func (a *App) personsLocked(w http.ResponseWriter, q map[string]string) {
 	writeJSON(w, M{"Items": out, "TotalRecordCount": total, "StartIndex": 0})
 }
 
-func (a *App) facets(w http.ResponseWriter, kind string) {
+// seesPerson — есть ли у человека хоть один фильм в разрешённых разделах (под замком)
+func (a *App) seesPerson(p *personInfo, u *User) bool {
+	if u.Admin || u.Libs == nil {
+		return true
+	}
+	for id := range p.Movies {
+		if m := a.st.d.Movies[id]; m != nil && u.sees(m) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) facets(w http.ResponseWriter, kind string, u *User) {
 	a.st.mu.RLock()
 	var l []string
 	for _, m := range a.st.d.Movies {
+		if !u.sees(m) {
+			continue
+		}
 		mt := m.meta()
 		if kind == "studios" {
 			l = append(l, mt.Studios...)
@@ -899,16 +990,16 @@ func (a *App) facets(w http.ResponseWriter, kind string) {
 	writeJSON(w, M{"Items": refs(l, strings.TrimSuffix(kind, "s")), "TotalRecordCount": len(l), "StartIndex": 0})
 }
 
-func (a *App) one(w http.ResponseWriter, r *http.Request, id, uid string) {
+func (a *App) one(w http.ResponseWriter, r *http.Request, id, uid string, u *User) {
 	a.st.mu.RLock()
 	defer a.st.mu.RUnlock()
 	id = strings.ReplaceAll(id, "-", "")
-	if m := a.st.d.Movies[id]; m != nil {
+	if m := a.st.d.Movies[id]; m != nil && u.sees(m) {
 		writeJSON(w, a.movieDto(m, uid, true))
 	} else if p := a.personDto(id); p != nil {
 		writeJSON(w, p)
 	} else {
-		for _, s := range a.boxsets() {
+		for _, s := range a.boxsets(u) {
 			if s["Id"] == id {
 				writeJSON(w, s)
 				return
@@ -1139,6 +1230,8 @@ func (a *App) file(w http.ResponseWriter, r *http.Request, id string, attach boo
 	}
 	c := &cloudFile{path: m.Path, f: f, size: fi.Size(), at: -1}
 	defer func() { _ = c.f.Close() }()
+	a.direct.Add(1)
+	defer a.direct.Add(-1)
 	t := mimes[strings.ToLower(filepath.Ext(m.Path))]
 	if t == "" {
 		t = "application/octet-stream"
@@ -1153,7 +1246,7 @@ func (a *App) file(w http.ResponseWriter, r *http.Request, id string, attach boo
 
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
-func (a *App) hlsFor(w http.ResponseWriter, r *http.Request, id string, q map[string]string, i authInfo) *hlsSession {
+func (a *App) hlsFor(w http.ResponseWriter, r *http.Request, id string, q map[string]string, i authInfo, u *User) *hlsSession {
 	m, ok := a.snap(id)
 	if !ok {
 		http.NotFound(w, r)
@@ -1173,6 +1266,10 @@ func (a *App) hlsFor(w http.ResponseWriter, r *http.Request, id string, q map[st
 	}
 	o.segLen = float64(atoi(q["segmentlength"]))
 	o.trans = q["allowvideostreamcopy"] != "true" || codec != "h264" && codec != "hevc"
+	if o.trans && !u.canTrans() {
+		http.Error(w, "смена качества отключена администратором", 403)
+		return nil
+	}
 	if o.segLen < 2 || o.segLen > 20 {
 		o.segLen = 4
 	}
@@ -1187,11 +1284,11 @@ func (a *App) hlsFor(w http.ResponseWriter, r *http.Request, id string, q map[st
 	return s
 }
 
-func (a *App) m3u8(w http.ResponseWriter, r *http.Request, id string, master bool, q map[string]string, i authInfo) {
+func (a *App) m3u8(w http.ResponseWriter, r *http.Request, id string, master bool, q map[string]string, i authInfo, u *User) {
 	if q["playsessionid"] == "" { // куски должны попасть в ту же сессию
 		q["playsessionid"] = "d" + hashID(i.deviceID + i.token)[:16]
 	}
-	s := a.hlsFor(w, r, id, q, i)
+	s := a.hlsFor(w, r, id, q, i, u)
 	if s == nil {
 		return
 	}
@@ -1225,8 +1322,8 @@ func (a *App) m3u8(w http.ResponseWriter, r *http.Request, id string, master boo
 	_, _ = io.WriteString(w, out)
 }
 
-func (a *App) segment(w http.ResponseWriter, r *http.Request, id string, n int, q map[string]string, i authInfo) {
-	s := a.hlsFor(w, r, id, q, i)
+func (a *App) segment(w http.ResponseWriter, r *http.Request, id string, n int, q map[string]string, i authInfo, u *User) {
+	s := a.hlsFor(w, r, id, q, i, u)
 	if s == nil {
 		return
 	}
@@ -1258,13 +1355,18 @@ func (a *App) segment(w http.ResponseWriter, r *http.Request, id string, n int, 
 
 var imgTypes = map[string]string{"primary": "Primary", "backdrop": "Backdrop", "boxrear": "BoxRear", "disc": "Disc", "thumb": "Thumb"}
 
-func (a *App) image(w http.ResponseWriter, r *http.Request, id, typ string, q map[string]string) {
+func (a *App) image(w http.ResponseWriter, r *http.Request, id, typ, idx string, q map[string]string) {
 	t := imgTypes[typ]
 	id = strings.ReplaceAll(id, "-", "")
 	var im Img
 	ok := false
 	a.st.mu.RLock()
-	if m := a.st.d.Movies[id]; m != nil {
+	if m := a.st.d.Movies[id]; m != nil && typ == "chapter" {
+		n, err := strconv.Atoi(idx)
+		if err == nil && n >= 0 && m.sceneTag(n) != "" {
+			im, ok = Img{a.scenePath(id, n), m.sceneTag(n)}, true
+		}
+	} else if m != nil {
 		im, ok = m.image(t)
 	} else if t == "Primary" {
 		if p := a.st.people[id]; p != nil && p.Photo.Path != "" {

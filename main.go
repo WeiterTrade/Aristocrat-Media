@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -36,6 +37,12 @@ type App struct {
 	srvMu sync.Mutex
 	srv   *http.Server
 	port  int
+
+	adoptMu   sync.Mutex
+	pt        parties
+	direct    atomic.Int32 // сколько файлов отдаётся напрямую
+	sceneFail map[string]time.Time
+	refused   map[string]time.Time
 }
 
 // quietLog глушит сообщения о чужих неудачных подключениях: их из интернета тысячи

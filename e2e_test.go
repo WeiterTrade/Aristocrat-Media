@@ -67,7 +67,7 @@ func TestAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &App{st: st, quit: make(chan struct{})}
+	a := &App{st: st, quit: make(chan struct{}), sceneFail: map[string]time.Time{}}
 	a.hls = newHLS(a)
 	a.sc = &Scanner{a: a}
 	st.change(false, func(d *Data) {

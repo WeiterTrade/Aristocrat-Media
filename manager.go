@@ -99,7 +99,7 @@ func newApp(dir string, m *Manager) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{st: st, mgr: m, quit: make(chan struct{})}
+	a := &App{st: st, mgr: m, quit: make(chan struct{}), sceneFail: map[string]time.Time{}}
 	a.hls = newHLS(a)
 	a.sc = &Scanner{a: a}
 	go a.every(10*time.Second, func() {
@@ -109,6 +109,8 @@ func newApp(dir string, m *Manager) (*App, error) {
 	})
 	go a.trimCache()
 	go a.sc.loop()
+	go a.scenesLoop()
+	go a.every(10*time.Second, a.pt.clean)
 	return a, nil
 }
 

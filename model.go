@@ -27,6 +27,7 @@ type Config struct {
 	KeepMissingDays int // через сколько дней убирать пропавшие фильмы; 0 — никогда
 	ScanMinutes     int
 	MaxTranscodes   int
+	NoScenes        bool   // не делать картинки сцен
 	OldServer       string // старый Jellyfin: проверка паролей перенесённых пользователей
 }
 
@@ -90,6 +91,8 @@ type Movie struct {
 	Probe                 *Probe
 	ProbeSig, ProbeErr    string
 	ProbeTries            int
+	Scenes                []bool
+	ScenesSig             string
 }
 
 func (m *Movie) sig() string      { return fmt.Sprintf("%d-%d", m.Size, m.MTime) }
@@ -175,7 +178,13 @@ type UserData struct {
 type User struct {
 	ID, Name, Pass          string
 	Admin, Disabled, NoLoad bool
-	Legacy                  bool // пароль пока проверяется на старом Jellyfin
+	Libs                    []string // разрешённые разделы; nil — все
+	NoPlay, NoTrans         bool
+	NoParty, NoPass, Edit   bool
+	Prefs                   map[string]string
+	Avatar                  *Img
+	OldID                   string // ID в старом Jellyfin, если отличается
+	Legacy                  bool   // пароль пока проверяется на старом Jellyfin
 }
 
 type Token struct {

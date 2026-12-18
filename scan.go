@@ -453,7 +453,7 @@ func (s *Scanner) update(f foundFile, known map[string]*Movie, gone *[]*Movie, o
 			} else if meta := parseNFO(b); meta == nil {
 				s.warn("В NFO нет описания фильма: " + p)
 			} else {
-				if n.NfoSig != "" && n.NfoSig != sig {
+				if n.NfoSig != "" && n.NfoSig != sig && !n.Lock {
 					n.Edit = nil // NFO изменили — он главнее прежней правки
 				}
 				n.Nfo, n.NfoSig, n.NfoPath = meta, sig, p
@@ -530,6 +530,7 @@ func (s *Scanner) update(f foundFile, known map[string]*Movie, gone *[]*Movie, o
 			n.Edit = m.Edit
 		}
 		n.Uploaded, n.Fallback, n.Lock, n.ExtraSets, n.Added = m.Uploaded, m.Fallback, m.Lock, m.ExtraSets, m.Added
+		n.Scenes, n.ScenesSig = m.Scenes, m.ScenesSig
 		n.Probe, n.ProbeErr, n.ProbeSig, n.ProbeTries = m.Probe, m.ProbeErr, m.ProbeSig, m.ProbeTries
 		*m = n
 		if isNew {

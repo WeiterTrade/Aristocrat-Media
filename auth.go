@@ -306,14 +306,22 @@ func (a *App) quick(w http.ResponseWriter, r *http.Request, op string, q map[str
 			http.Error(w, "unauthorized", 401)
 			return
 		}
+		k := "qc:" + u.ID
+		if a.lim.blocked(k) {
+			http.Error(w, "Слишком много неверных кодов, подождите 15 минут", http.StatusTooManyRequests)
+			return
+		}
 		for _, x := range a.qc.m {
 			if x.code == strings.TrimSpace(q["code"]) && x.uid == "" {
 				x.uid = u.ID
+				a.lim.ok(k)
+				logf("Быстрое подключение подтвердил: %s", u.Name)
 				writeJSON(w, true)
 				return
 			}
 		}
-		http.NotFound(w, r)
+		a.lim.fail(k)
+		http.Error(w, "Такого кода нет или он устарел. Код действует 10 минут.", http.StatusNotFound)
 	default:
 		http.NotFound(w, r)
 	}

@@ -13,9 +13,15 @@ import (
 
 // Перенос из старого Jellyfin. Он только читается — в нём ничего не меняется.
 
-type jf struct{ base, token, uid string }
+type jf struct {
+	base, token, uid string
+	hc               *http.Client
+}
 
-var jfHTTP = &http.Client{Timeout: 5 * time.Minute}
+var (
+	jfHTTP  = &http.Client{Timeout: 5 * time.Minute}
+	jfQuick = &http.Client{Timeout: 10 * time.Second}
+)
 
 func newJF(u string) *jf {
 	u = strings.TrimRight(strings.TrimSpace(u), "/")
@@ -42,7 +48,11 @@ func (j *jf) do(method, path string, body, out any) error {
 	r.Header.Set("Authorization", h)
 	r.Header.Set("X-Emby-Authorization", h)
 	r.Header.Set("Content-Type", "application/json")
-	res, err := jfHTTP.Do(r)
+	hc := j.hc
+	if hc == nil {
+		hc = jfHTTP
+	}
+	res, err := hc.Do(r)
 	if err != nil {
 		return fmt.Errorf("старый сервер не отвечает: %v", err)
 	}
@@ -167,8 +177,11 @@ func (a *App) runImport(j *jf, name, pass string) (string, error) {
 	var users []struct {
 		Id, Name string
 		Policy   struct {
-			IsAdministrator, IsDisabled bool
-			EnableContentDownloading    *bool
+			IsAdministrator, IsDisabled    bool
+			EnableContentDownloading       *bool
+			EnableMediaPlayback            *bool
+			EnableVideoPlaybackTranscoding *bool
+			EnableAllFolders               *bool
 		}
 	}
 	if err := j.do("GET", "/Users", nil, &users); err != nil {
@@ -230,9 +243,13 @@ func (a *App) runImport(j *jf, name, pass string) (string, error) {
 				}
 			}
 			ids[u.Id] = id
+			if old := strings.ReplaceAll(strings.ToLower(u.Id), "-", ""); old != id && d.Users[id] != nil {
+				d.Users[id].OldID = old
+			}
 			if d.Users[id] == nil {
 				d.Users[id] = &User{ID: id, Name: u.Name, Admin: u.Policy.IsAdministrator, Disabled: u.Policy.IsDisabled, Legacy: true,
-					NoLoad: u.Policy.EnableContentDownloading != nil && !*u.Policy.EnableContentDownloading}
+					NoLoad: u.Policy.EnableContentDownloading != nil && !*u.Policy.EnableContentDownloading,
+					NoPlay: u.Policy.EnableMediaPlayback != nil && !*u.Policy.EnableMediaPlayback, NoTrans: u.Policy.EnableVideoPlaybackTranscoding != nil && !*u.Policy.EnableVideoPlaybackTranscoding}
 				nu++
 			}
 		}
@@ -361,8 +378,85 @@ func (a *App) runImport(j *jf, name, pass string) (string, error) {
 		return "", err
 	}
 	res := fmt.Sprintf("Готово. Новых пользователей: %d, биографий: %d, фото: %d, фильмов дополнено: %d", nu, bios, photos, matched)
+	var limited []string
+	for _, u := range users {
+		if p := u.Policy; !p.IsAdministrator && p.EnableAllFolders != nil && !*p.EnableAllFolders {
+			limited = append(limited, u.Name)
+		}
+	}
+	if len(limited) > 0 {
+		res += ". ВНИМАНИЕ: в Jellyfin были видны не все разделы, проверьте права этих пользователей здесь: " + strings.Join(limited, ", ")
+	}
 	if waiting > 0 {
 		res += fmt.Sprintf(". Ждут свой файл: %d — история и описание подставятся сами, когда эти фильмы появятся в библиотеке", waiting)
 	}
 	return res, nil
+}
+
+// adopt узнаёт вход, сделанный на старом Jellyfin: после перехода на новый сервер
+// в приложении не нужно входить заново. Спрашиваем старый сервер один раз на каждый вход.
+func (a *App) adopt(i authInfo, ip string) *User {
+	if len(i.token) != 32 || strings.Trim(i.token, "0123456789abcdefABCDEF") != "" {
+		return nil
+	}
+	a.st.mu.RLock()
+	old := a.st.d.Config.OldServer
+	a.st.mu.RUnlock()
+	k, kIP := "old:"+tokenKey(i.token), "oldip:"+ip
+	if old == "" || a.lim.blocked(kIP) {
+		return nil
+	}
+	a.adoptMu.Lock() // приложение шлёт сразу несколько запросов
+	defer a.adoptMu.Unlock()
+	if u := a.userOf(i.token); u != nil {
+		return u
+	}
+	if t, ok := a.refused[k]; ok && time.Since(t) < 10*time.Minute {
+		return nil
+	}
+	j := newJF(old)
+	j.token, j.hc = i.token, jfQuick
+	var me struct{ Id, Name string }
+	if err := j.do("GET", "/Users/Me", nil, &me); err != nil || me.Id == "" {
+		if err != nil && strings.Contains(err.Error(), "не отвечает") {
+			return nil // старый сервер выключен: это не вина входа
+		}
+		if len(a.refused) > 1000 || a.refused == nil {
+			a.refused = map[string]time.Time{}
+		}
+		a.refused[k] = time.Now()
+		a.lim.fail(kIP)
+		return nil
+	}
+	oid := strings.ReplaceAll(strings.ToLower(me.Id), "-", "")
+	a.st.change(false, func(d *Data) {
+		u := d.Users[oid]
+		if u == nil {
+			for _, x := range d.Users {
+				if x.OldID == oid || norm(x.Name) == norm(me.Name) {
+					u = x
+					x.OldID = oid
+				}
+			}
+		}
+		if u != nil && !u.Disabled {
+			d.Tokens[tokenKey(i.token)] = &Token{UserID: u.ID, Device: i.device, DeviceID: i.deviceID, Client: i.client, Last: time.Now()}
+			logf("Вход со старого сервера принят: %s (%s)", u.Name, i.device)
+		}
+	})
+	return a.userOf(i.token)
+}
+
+// realID: приложение помнит прежний ID пользователя — переводим в нынешний
+func (a *App) realID(id string) string {
+	a.st.mu.RLock()
+	defer a.st.mu.RUnlock()
+	if a.st.d.Users[id] == nil {
+		for _, u := range a.st.d.Users {
+			if u.OldID != "" && u.OldID == id {
+				return u.ID
+			}
+		}
+	}
+	return id
 }

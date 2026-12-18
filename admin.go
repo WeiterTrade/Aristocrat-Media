@@ -43,7 +43,7 @@ func (a *App) page(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; frame-ancestors 'none'")
 	_, _ = w.Write(webPage)
 }
 
@@ -144,6 +144,9 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		Paths                                   []string
 		Admin, Disabled, Download               bool
 		KeepMissingDays, ScanMinutes, Transcode int
+		Scenes, Play, Quality, Party, Password  bool
+		Edit, AllLibs                           bool
+		Libs                                    []string
 	}
 	if r.Method == "POST" {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&b); err != nil {
@@ -169,8 +172,9 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 				noNfo++
 			}
 		}
-		out := M{"version": version, "config": M{"name": d.Config.ServerName, "keep": d.Config.KeepMissingDays, "scan": d.Config.ScanMinutes, "trans": d.Config.MaxTranscodes, "old": d.Config.OldServer},
-			"libraries": append([]Library{}, d.Config.Libraries...), "movies": len(d.Movies), "missing": miss, "broken": perr, "nonfo": noNfo, "people": len(a.st.people), "pending": len(d.Pending)}
+		sd, st0 := a.sceneStats()
+		out := M{"version": version, "config": M{"name": d.Config.ServerName, "keep": d.Config.KeepMissingDays, "scan": d.Config.ScanMinutes, "trans": d.Config.MaxTranscodes, "old": d.Config.OldServer, "scenes": !d.Config.NoScenes},
+			"libraries": append([]Library{}, d.Config.Libraries...), "movies": len(d.Movies), "missing": miss, "broken": perr, "nonfo": noNfo, "scenes": []int{sd, st0}, "people": len(a.st.people), "pending": len(d.Pending)}
 		a.st.mu.RUnlock()
 		st := a.sc.status()
 		sm := M{"running": st.Running, "phase": st.Phase, "found": st.Found, "done": st.Done, "total": st.Total, "warnings": st.Warnings}
@@ -276,6 +280,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		}
 		a.st.change(false, func(d *Data) {
 			c := &d.Config
+			c.NoScenes = !b.Scenes
 			c.KeepMissingDays, c.ScanMinutes, c.MaxTranscodes, c.OldServer = b.KeepMissingDays, b.ScanMinutes, b.Transcode, strings.TrimSpace(b.Server)
 		})
 		done()
@@ -310,7 +315,8 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 	case "POST reread": // забыть NFO, сведения о файле и правку и прочитать заново
 		a.st.change(false, func(d *Data) {
 			if m := d.Movies[id]; m != nil {
-				m.NfoSig, m.ProbeSig, m.ActorsSig, m.Edit = "", "", "", nil
+				m.NfoSig, m.ProbeSig, m.ActorsSig, m.ScenesSig, m.Edit, m.Lock = "", "", "", "", nil, false
+				_ = os.RemoveAll(filepath.Join(a.st.dir, "scenes", id))
 			}
 		})
 		a.sc.start(false)
@@ -328,7 +334,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		a.st.mu.RLock()
 		out := []M{}
 		for _, u := range a.st.d.Users {
-			out = append(out, M{"id": u.ID, "name": u.Name, "admin": u.Admin, "disabled": u.Disabled, "download": !u.NoLoad, "legacy": u.Legacy, "me": u.ID == me.ID})
+			out = append(out, M{"id": u.ID, "name": u.Name, "admin": u.Admin, "disabled": u.Disabled, "download": !u.NoLoad, "play": !u.NoPlay, "quality": !u.NoTrans, "party": !u.NoParty, "password": !u.NoPass, "edit": u.Edit, "libs": u.Libs, "legacy": u.Legacy, "me": u.ID == me.ID})
 		}
 		a.st.mu.RUnlock()
 		sort.Slice(out, func(i, j int) bool { return norm(out[i]["name"].(string)) < norm(out[j]["name"].(string)) })
@@ -368,6 +374,11 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 				return
 			}
 			u.Name, u.Admin, u.Disabled, u.NoLoad = b.Name, b.Admin, b.Disabled, !b.Download
+			u.NoPlay, u.NoTrans, u.NoParty, u.NoPass, u.Edit = !b.Play, !b.Quality, !b.Party, !b.Password, b.Edit
+			u.Libs = nil
+			if !b.AllLibs {
+				u.Libs = append([]string{}, b.Libs...)
+			}
 			if h != "" {
 				u.Pass, u.Legacy = h, false
 				for k, t := range d.Tokens { // новый пароль — старые входы закрыты
