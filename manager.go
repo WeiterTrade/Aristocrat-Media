@@ -21,15 +21,18 @@ import (
 const defaultPort = 8097
 
 type ServerConf struct {
-	ID   string
-	Name string
-	Port int
+	ID     string
+	Name   string
+	Port   int
+	Domain string
 }
 
 type ManagerConf struct {
-	Port    int
-	Multi   bool
-	Servers []ServerConf
+	Port      int
+	Multi     bool
+	Servers   []ServerConf
+	Domain    string
+	HTTPSPort int
 }
 
 type Manager struct {
@@ -41,6 +44,7 @@ type Manager struct {
 	errs map[string]string
 	note string // замечание о порте основного сервера
 	once sync.Once
+	dom  *domains
 	apps atomic.Value // []*App — снимок для чтения без замка
 }
 
@@ -218,6 +222,9 @@ func (m *Manager) startAll() {
 			_ = m.startExt(c)
 		}
 	}
+	if err := m.applyDomains(); err != nil {
+		logf("%v", err)
+	}
 }
 
 func (m *Manager) stopExt(id string) {
@@ -255,6 +262,9 @@ func (m *Manager) setMulti(on bool) error {
 		} else {
 			m.stopExt(c.ID)
 		}
+	}
+	if err := m.applyDomains(); err != nil {
+		logf("%v", err)
 	}
 	return nil
 }
@@ -311,18 +321,21 @@ func (m *Manager) put(id, name string, port int) error {
 			}
 			c.Name, c.Port = name, port
 		} else {
-			n := ServerConf{id, name, port}
+			n := ServerConf{ID: id, Name: name, Port: port, Domain: c.Domain}
 			if err := m.startExt(n); err != nil {
 				return err
 			}
 			*c = n
+			if err := m.applyDomains(); err != nil {
+				logf("%v", err)
+			}
 		}
 		return m.save()
 	}
 	if id != "" {
 		return errors.New("сервер не найден")
 	}
-	c := ServerConf{newID()[:12], name, port}
+	c := ServerConf{ID: newID()[:12], Name: name, Port: port}
 	if err := m.startExt(c); err != nil {
 		delete(m.errs, c.ID)
 		return err
@@ -339,6 +352,7 @@ func (m *Manager) remove(id string) error {
 			m.stopExt(id)
 			m.cfg.Servers = append(append([]ServerConf{}, m.cfg.Servers[:i]...), m.cfg.Servers[i+1:]...)
 			delete(m.errs, id)
+			_ = m.applyDomains()
 			if err := m.save(); err != nil {
 				return err
 			}
@@ -356,13 +370,20 @@ func (m *Manager) list() M {
 	m.main.st.mu.RUnlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l := []M{{"id": "main", "name": name, "port": m.main.getPort(), "running": true, "error": m.note}}
+	l := []M{{"id": "main", "name": name, "port": m.main.getPort(), "running": true, "error": m.note, "domain": m.cfg.Domain, "https": m.domainInfo(m.cfg.Domain)}}
 	if m.cfg.Multi {
 		for _, c := range m.cfg.Servers {
-			l = append(l, M{"id": c.ID, "name": c.Name, "port": c.Port, "running": m.ext[c.ID] != nil, "error": m.errs[c.ID]})
+			l = append(l, M{"id": c.ID, "name": c.Name, "port": c.Port, "running": m.ext[c.ID] != nil, "error": m.errs[c.ID], "domain": c.Domain, "https": m.domainInfo(c.Domain)})
 		}
 	}
-	return M{"multi": m.cfg.Multi, "servers": l, "autostart": autostart(), "tray": hasTray}
+	return M{"multi": m.cfg.Multi, "servers": l, "autostart": autostart(), "tray": hasTray, "httpsPort": m.cfg.HTTPSPort}
+}
+
+func (m *Manager) domainInfo(d string) M {
+	if _, a, _ := cleanDomain(d); a != "" {
+		return m.dom.info(a)
+	}
+	return nil
 }
 
 // mark записывает, на каком порту работает программа, — для второго запуска
@@ -435,6 +456,10 @@ func (m *Manager) admin(w http.ResponseWriter, r *http.Request, s []string) {
 		err = m.put(b.ID, b.Name, b.Port)
 	case "DELETE server":
 		err = m.remove(id)
+	case "POST domain":
+		err = m.setDomain(b.ID, b.Name, b.Port)
+	case "POST certificate":
+		go m.dom.ensure(true)
 	case "POST autostart":
 		err = setAutostart(b.On, true)
 	case "POST stop":

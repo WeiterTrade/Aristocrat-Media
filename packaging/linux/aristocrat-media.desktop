@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Aristocrat Media
+Comment=Медиасервер Aristocrat TEAM
+Exec=xdg-open http://localhost:8097/
+Icon=aristocrat-media
+Terminal=false
+Categories=AudioVideo;Video;

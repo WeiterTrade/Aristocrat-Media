@@ -26,6 +26,9 @@ func tool(name string) string {
 			}
 		}
 	}
+	if p := "/usr/lib/aristocrat-media/" + name; runtime.GOOS == "linux" && exists(p) {
+		return p // из нашего пакета
+	}
 	if p, err := exec.LookPath(name); err == nil {
 		return p
 	}

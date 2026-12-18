@@ -337,7 +337,7 @@ func (a *App) other(w http.ResponseWriter, r *http.Request, p string) {
 	r2 := r.Clone(r.Context())
 	r2.URL.Path, r2.URL.RawPath = "/"+s[2], ""
 	if low := strings.ToLower(s[2]); !(r.Method == "GET" && strings.HasPrefix(low, "items/") && strings.Contains(low, "/images/")) {
-		q := map[string]string{}
+		q := map[string]string{"api_key": r.URL.Query().Get("api_key")} // видео: ключ в адресе
 		u := a.userOf(readAuth(r, q).token)
 		if u == nil {
 			http.Error(w, "unauthorized", 401)

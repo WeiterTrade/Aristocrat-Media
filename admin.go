@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -16,9 +19,23 @@ import (
 //go:embed web.html
 var webPage []byte
 
+//go:embed web/hls.min.js.gz
+var hlsJS []byte
+
 func (a *App) page(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "HEAD" {
 		http.NotFound(w, r)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/hls.js") {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(hlsJS)
+		} else if z, err := gzip.NewReader(bytes.NewReader(hlsJS)); err == nil {
+			_, _ = io.Copy(w, z)
+		}
 		return
 	}
 	h := w.Header()
@@ -26,7 +43,7 @@ func (a *App) page(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 	_, _ = w.Write(webPage)
 }
 
@@ -114,7 +131,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		id = s[2]
 	}
 	switch op {
-	case "servers", "server", "multi", "autostart", "stop":
+	case "servers", "server", "multi", "autostart", "stop", "domain", "certificate":
 		if a.mgr == nil || a.id != "" {
 			http.NotFound(w, r)
 			return

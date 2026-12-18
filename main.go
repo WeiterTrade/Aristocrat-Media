@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -35,6 +37,9 @@ type App struct {
 	srv   *http.Server
 	port  int
 }
+
+// quietLog глушит сообщения о чужих неудачных подключениях: их из интернета тысячи
+var quietLog = log.New(io.Discard, "", 0)
 
 var (
 	logMu   sync.Mutex
@@ -140,7 +145,7 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	m := &Manager{dir: *data, ext: map[string]*App{}, errs: map[string]string{}}
+	m := &Manager{dir: *data, ext: map[string]*App{}, errs: map[string]string{}, dom: newDomains(*data)}
 	if err := m.load(); err != nil {
 		fatal(err)
 	}

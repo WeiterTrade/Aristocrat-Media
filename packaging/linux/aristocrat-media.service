@@ -1,0 +1,19 @@
+[Unit]
+Description=Aristocrat Media
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+User=aristocrat-media
+Group=aristocrat-media
+StateDirectory=aristocrat-media
+ExecStart=/usr/bin/aristocrat-media -data /var/lib/aristocrat-media -autostart
+Restart=on-failure
+RestartSec=5
+# порты 80 и 443 для своего домена
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

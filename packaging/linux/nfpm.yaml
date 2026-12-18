@@ -1,0 +1,38 @@
+name: aristocrat-media
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: ${RELEASE}
+section: video
+priority: optional
+maintainer: Aristocrat TEAM <WeiterTrade@users.noreply.github.com>
+vendor: Aristocrat TEAM
+description: |
+  Aristocrat Media — медиасервер Aristocrat TEAM.
+  Работает службой, настройки открываются в браузере: http://localhost:8097
+license: Proprietary
+# Зависимостей нет: программа и ffmpeg собраны статически
+contents:
+  - src: dist/aristocrat-media
+    dst: /usr/bin/aristocrat-media
+    file_info: {mode: 0755}
+  - src: dist/ffmpeg
+    dst: /usr/lib/aristocrat-media/ffmpeg
+    file_info: {mode: 0755}
+  - src: dist/ffprobe
+    dst: /usr/lib/aristocrat-media/ffprobe
+    file_info: {mode: 0755}
+  - src: dist/ffmpeg-LICENSE.txt
+    dst: /usr/share/doc/aristocrat-media/ffmpeg-LICENSE.txt
+  - src: packaging/linux/aristocrat-media.service
+    dst: /usr/lib/systemd/system/aristocrat-media.service
+  - src: packaging/linux/aristocrat-media.desktop
+    dst: /usr/share/applications/aristocrat-media.desktop
+  - src: packaging/linux/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/aristocrat-media.png
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  preremove: packaging/linux/preremove.sh
+rpm:
+  group: Video
+  compression: xz
