@@ -47,7 +47,10 @@ func (a *App) snap(id string) (Movie, bool) {
 // ServeHTTP — маршруты Jellyfin, которые нужны Adult Soft и видеоконвертеру (без учёта регистра)
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
-		if e := recover(); e != nil && e != http.ErrAbortHandler {
+		if e := recover(); e != nil {
+			if e == http.ErrAbortHandler {
+				panic(e)
+			}
 			logf("ошибка запроса %s: %v", r.URL.Path, e)
 			http.Error(w, "ошибка сервера", 500)
 		}
@@ -176,6 +179,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s[0] == "videos" && get || s[0] == "items" && at(2) == "playbackinfo" {
 		if !u.canPlay() {
 			http.Error(w, "просмотр отключён администратором", 403)
+			return
+		}
+		// Adult Аристократ при запрете скачивания пробует забрать фильм как просмотр
+		if !u.canLoad() && (strings.HasPrefix(r.UserAgent(), "Java/") && strings.HasPrefix(at(2), "stream") || strings.HasPrefix(q["playsessionid"], "aadl")) {
+			http.Error(w, "скачивание запрещено", 403)
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -327,9 +335,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case get && at(2) == "playbackinfo":
 			a.playback(w, r, id)
 			return
-		case get && (at(2) == "download" || at(2) == "file"):
+		case get && (at(2) == "download" || at(2) == "file" || at(2) == "zip"):
 			if !u.canLoad() {
 				http.Error(w, "скачивание запрещено", 403)
+				return
+			}
+			if at(2) == "zip" {
+				a.zipMovie(w, r, id)
 				return
 			}
 			a.file(w, r, id, at(2) == "download")
@@ -1144,69 +1156,6 @@ func (a *App) waitProbe(m *Movie, d time.Duration) {
 var mimes = map[string]string{".mkv": "video/x-matroska", ".webm": "video/webm", ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo",
 	".wmv": "video/x-ms-wmv", ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".flv": "video/x-flv"}
 
-// cloudFile читает крупными порциями и повторяет чтение при обрыве облака
-type cloudFile struct {
-	path string
-	f    *os.File
-	pos  int64
-	size int64
-	buf  []byte
-	at   int64 // позиция начала buf
-}
-
-func (c *cloudFile) Seek(o int64, wh int) (int64, error) {
-	switch wh {
-	case io.SeekCurrent:
-		o += c.pos
-	case io.SeekEnd:
-		o += c.size
-	}
-	if o < 0 {
-		return 0, os.ErrInvalid
-	}
-	c.pos = o
-	return o, nil
-}
-
-func (c *cloudFile) Read(p []byte) (int, error) {
-	if c.pos >= c.size {
-		return 0, io.EOF
-	}
-	if c.pos < c.at || c.pos >= c.at+int64(len(c.buf)) {
-		if cap(c.buf) == 0 {
-			c.buf = make([]byte, 512<<10)
-		}
-		var err error
-		n := 0
-		for try := 0; try < 4; try++ {
-			if try > 0 {
-				time.Sleep(time.Duration(try) * time.Second)
-				_ = c.f.Close()
-				f, e := os.Open(c.path)
-				if e != nil {
-					err = e
-					continue
-				}
-				c.f = f
-			}
-			if n, err = c.f.ReadAt(c.buf[:cap(c.buf)], c.pos); n > 0 {
-				break
-			}
-		}
-		if n == 0 {
-			c.buf = c.buf[:0]
-			if err == nil || err == io.EOF {
-				err = io.ErrUnexpectedEOF
-			}
-			return 0, err
-		}
-		c.buf, c.at = c.buf[:n], c.pos
-	}
-	n := copy(p, c.buf[c.pos-c.at:])
-	c.pos += int64(n)
-	return n, nil
-}
-
 func (a *App) file(w http.ResponseWriter, r *http.Request, id string, attach bool) {
 	m, ok := a.snap(id)
 	if !ok {
@@ -1228,8 +1177,9 @@ func (a *App) file(w http.ResponseWriter, r *http.Request, id string, attach boo
 		http.Error(w, "файл временно недоступен", http.StatusNotFound)
 		return
 	}
-	c := &cloudFile{path: m.Path, f: f, size: fi.Size(), at: -1}
-	defer func() { _ = c.f.Close() }()
+	c := newCloudFile(m.Path, f, fi.Size())
+	defer c.Close()
+	defer func() { c.report(m.meta().Title) }()
 	a.direct.Add(1)
 	defer a.direct.Add(-1)
 	t := mimes[strings.ToLower(filepath.Ext(m.Path))]

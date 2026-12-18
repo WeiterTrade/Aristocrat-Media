@@ -90,7 +90,7 @@ func listen(port int) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("порт %d занят другой программой", port)
 	}
-	return ln, nil
+	return fastListener{ln}, nil
 }
 
 // newApp открывает базу и запускает фоновую работу одного сервера

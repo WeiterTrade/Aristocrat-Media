@@ -9,6 +9,8 @@ import (
 
 const hasTray = false
 
+const sendBuffer = 0 // Linux подбирает буфер сам
+
 func quiet(c *exec.Cmd) {}
 
 func roots() []string { return []string{"/"} }

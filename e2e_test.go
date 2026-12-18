@@ -177,3 +177,39 @@ func TestAll(t *testing.T) {
 		t.Error("база не читается", err)
 	}
 }
+
+// TestCloudFile: содержимое точное при любых перемотках
+func TestCloudFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	src := make([]byte, 23<<20+777)
+	for i := range src {
+		src[i] = byte(i*7 + i>>13)
+	}
+	_ = os.WriteFile(p, src, 0o644)
+	f, _ := os.Open(p)
+	c := newCloudFile(p, f, int64(len(src)))
+	if b, err := io.ReadAll(c); err != nil || !bytes.Equal(b, src) {
+		t.Fatal("подряд", err, len(b))
+	}
+	for i := 0; i < 60; i++ {
+		at := (i * 7919777) % len(src)
+		n := (i * 991 * 331) % (3 << 20)
+		if at+n > len(src) {
+			n = len(src) - at
+		}
+		_, _ = c.Seek(int64(at), io.SeekStart)
+		b := make([]byte, n)
+		if _, err := io.ReadFull(c, b); err != nil || !bytes.Equal(b, src[at:at+n]) {
+			t.Fatal("перемотка", at, n, err)
+		}
+	}
+	c.Close()
+	// Файл обрезали во время чтения — ошибка, а не тихий обрыв
+	f, _ = os.Open(p)
+	c = newCloudFile(p, f, int64(len(src)))
+	_ = os.Truncate(p, 10<<20)
+	if _, err := io.Copy(io.Discard, c); err == nil {
+		t.Error("обрезанный файл принят за целый")
+	}
+	c.Close()
+}
