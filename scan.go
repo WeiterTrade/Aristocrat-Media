@@ -482,7 +482,13 @@ func (s *Scanner) update(f foundFile, known map[string]*Movie, gone *[]*Movie, o
 	}
 	n.Images = imgs
 
-	if real, ok := d.sub[".actors"]; ok {
+	real, ok := "", false
+	for _, nm := range []string{".actors", "actors", ".actress", "actress", ".actresses", "actresses"} {
+		if real, ok = d.sub[nm]; ok {
+			break
+		}
+	}
+	if ok {
 		p := filepath.Join(d.path, real)
 		sig := ""
 		if fi, err := os.Stat(p); err == nil {
