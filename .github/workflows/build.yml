@@ -36,6 +36,11 @@ jobs:
           "$PWD\dist\ffmpeg" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Проверка
         run: go test -v -timeout 10m .
+      - name: Автоотслеживание папок (не останавливает сборку)
+        continue-on-error: true
+        env:
+          AM_WATCH_TEST: "1"
+        run: go test -v -count=1 -run TestWatchDir .
       - name: Программа
         shell: pwsh
         run: |

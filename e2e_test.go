@@ -77,6 +77,14 @@ func TestAll(t *testing.T) {
 	srv := httptest.NewServer(a)
 	defer srv.Close()
 	defer a.hls.closeAll()
+	// Свежие файлы сервер считает ещё копируемыми
+	old := time.Now().Add(-time.Minute)
+	_ = filepath.Walk(lib, func(p string, i os.FileInfo, err error) error {
+		if err == nil && !i.IsDir() {
+			return os.Chtimes(p, old, old)
+		}
+		return err
+	})
 	a.sc.run(false)
 
 	tok := ""

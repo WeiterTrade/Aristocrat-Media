@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -180,6 +181,14 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		id = s[2]
 	}
 	switch op {
+	case "news":
+		if a.mgr == nil || a.id != "" {
+			http.NotFound(w, r)
+			return
+		}
+		id, _ := strconv.ParseInt(q["after"], 10, 64)
+		writeJSON(w, a.mgr.newsAfter(id))
+		return
 	case "servers", "server", "multi", "autostart", "stop", "domain", "certificate":
 		if a.mgr == nil || a.id != "" {
 			http.NotFound(w, r)
@@ -203,6 +212,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		KeepMissingDays, ScanMinutes, Transcode int
 		Scenes, Play, Quality, Party, Password  bool
 		Edit, AllLibs                           bool
+		Watch, Notify                           *bool
 		Libs                                    []string
 	}
 	if r.Method == "POST" {
@@ -230,7 +240,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 			}
 		}
 		sd, st0 := a.sceneStats()
-		out := M{"version": version, "config": M{"name": d.Config.ServerName, "keep": d.Config.KeepMissingDays, "scan": d.Config.ScanMinutes, "trans": d.Config.MaxTranscodes, "old": d.Config.OldServer, "scenes": !d.Config.NoScenes},
+		out := M{"version": version, "config": M{"name": d.Config.ServerName, "keep": d.Config.KeepMissingDays, "scan": d.Config.ScanMinutes, "trans": d.Config.MaxTranscodes, "old": d.Config.OldServer, "scenes": !d.Config.NoScenes, "watch": !d.Config.NoWatch, "notify": !d.Config.NoNotify},
 			"libraries": append([]Library{}, d.Config.Libraries...), "movies": len(d.Movies), "missing": miss, "broken": perr, "nonfo": noNfo, "scenes": []int{sd, st0}, "people": len(a.st.people), "pending": len(d.Pending)}
 		a.st.mu.RUnlock()
 		st := a.sc.status()
@@ -308,6 +318,12 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		a.st.change(false, func(d *Data) {
 			c := &d.Config
 			c.NoScenes = !b.Scenes
+			if b.Watch != nil {
+				c.NoWatch = !*b.Watch
+			}
+			if b.Notify != nil {
+				c.NoNotify = !*b.Notify
+			}
 			c.KeepMissingDays, c.ScanMinutes, c.MaxTranscodes, c.OldServer = b.KeepMissingDays, b.ScanMinutes, b.Transcode, strings.TrimSpace(b.Server)
 		})
 		done()

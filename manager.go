@@ -49,6 +49,8 @@ type Manager struct {
 	once     sync.Once
 	dom      *domains
 	bk       backups
+	newsMu   sync.Mutex
+	news     []news
 	apps     atomic.Value // []*App — снимок для чтения без замка
 }
 

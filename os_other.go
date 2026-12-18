@@ -26,3 +26,5 @@ func setAutostart(on, tray bool) error { return errors.New("доступно т�
 func trayRun(*Manager) {}
 
 func trayStop() {}
+
+func trayTell(title, text string) {}

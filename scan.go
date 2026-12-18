@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,6 +36,14 @@ type Scanner struct {
 	again   bool
 	force   bool
 	offline map[string]bool // недоступные папки
+
+	evFirst, evLast time.Time // изменения, о которых сообщила система
+	later           time.Time // когда вернуться к файлу, который ещё копируется
+	nextPoll        time.Time
+	polling         bool
+	print           uint64 // отпечаток списка файлов при последнем сканировании
+	added, fixed    []string
+	ran             bool
 }
 
 func (s *Scanner) status() ScanStatus {
@@ -87,6 +96,7 @@ func (s *Scanner) loop() {
 	case <-time.After(3 * time.Second):
 	}
 	s.start(false)
+	go s.watchLoop()
 	s.a.every(time.Minute, s.tick)
 }
 
@@ -149,13 +159,29 @@ type foundFile struct {
 }
 
 func (s *Scanner) walk(dir string, depth int, failed map[string]bool, visit func(*dirFiles)) {
+	s.walkDir(dir, depth, failed, visit, false)
+}
+
+func (s *Scanner) walkQuiet(dir string, depth int, failed map[string]bool, visit func(*dirFiles)) {
+	s.walkDir(dir, depth, failed, visit, true)
+}
+
+func (s *Scanner) walkDir(dir string, depth int, failed map[string]bool, visit func(*dirFiles), silent bool) {
 	if s.a.stopped() {
 		return
 	}
-	ents, err := retryRead(func() ([]os.DirEntry, error) { return os.ReadDir(dir) })
+	var ents []os.DirEntry
+	var err error
+	if silent {
+		ents, err = os.ReadDir(dir)
+	} else {
+		ents, err = retryRead(func() ([]os.DirEntry, error) { return os.ReadDir(dir) })
+	}
 	if err != nil {
 		failed[pathKey(dir)] = true
-		s.warn(fmt.Sprintf("Папка не читается: %s (%v)", dir, err))
+		if !silent {
+			s.warn(fmt.Sprintf("Папка не читается: %s (%v)", dir, err))
+		}
 		return
 	}
 	d := &dirFiles{path: dir, low: map[string]string{}, info: map[string]os.DirEntry{}, sub: map[string]string{}}
@@ -186,7 +212,7 @@ func (s *Scanner) walk(dir string, depth int, failed map[string]bool, visit func
 	visit(d)
 	if depth < 12 {
 		for _, n := range subs {
-			s.walk(filepath.Join(dir, n), depth+1, failed, visit)
+			s.walkDir(filepath.Join(dir, n), depth+1, failed, visit, silent)
 		}
 	}
 }
@@ -236,6 +262,14 @@ func (s *Scanner) run(force bool) {
 	failed := map[string]bool{}
 	okRoots := map[string]bool{}
 	var found []foundFile
+	old := map[string]bool{}
+	st.mu.RLock()
+	for _, m := range st.d.Movies {
+		old[pathKey(m.Path)] = true
+	}
+	st.mu.RUnlock()
+	print := fnv.New64a()
+	s.added, s.fixed = nil, nil
 	for _, lib := range libs {
 		for _, root := range lib.Paths {
 			root := filepath.Clean(root)
@@ -243,6 +277,7 @@ func (s *Scanner) run(force bool) {
 			before := failed[pathKey(root)]
 			s.walk(root, 0, failed, func(d *dirFiles) {
 				n += len(d.files) + len(d.sub)
+				d.print(print)
 				for _, f := range d.files {
 					if !isVideo(strings.ToLower(f)) {
 						continue
@@ -257,6 +292,13 @@ func (s *Scanner) run(force bool) {
 						continue
 					}
 					if size == 0 {
+						continue
+					}
+					if !old[k] && time.Since(time.Unix(mt, 0)) < time.Hour && (fresh(filepath.Join(d.path, f)) || writing(filepath.Join(d.path, f))) {
+						seen[k] = true // ещё копируется: вернёмся к нему чуть позже
+						s.mu.Lock()
+						s.later = time.Now().Add(10 * time.Second)
+						s.mu.Unlock()
 						continue
 					}
 					seen[k] = true
@@ -277,6 +319,7 @@ func (s *Scanner) run(force bool) {
 	}
 	s.mu.Lock()
 	s.offline = offline
+	s.print, s.nextPoll = print.Sum64(), time.Now().Add(pollMin)
 	s.mu.Unlock()
 
 	if s.a.stopped() {
@@ -349,6 +392,9 @@ func (s *Scanner) run(force bool) {
 		}
 	})
 	_ = st.save()
+	if t := newsText(s.added, s.fixed); t != "" && s.a.mgr != nil {
+		s.a.mgr.tell(s.a, t)
+	}
 
 	// Длительность, дорожки, сцены — отдельно, фильм уже виден в программе
 	var todo []*Movie
@@ -377,7 +423,10 @@ func (s *Scanner) run(force bool) {
 	st.mu.RLock()
 	n := len(st.d.Movies)
 	st.mu.RUnlock()
-	logf("Сканирование закончено: файлов %d, фильмов в базе %d", len(found), n)
+	if force || !s.ran || len(s.added)+len(s.fixed)+len(todo) > 0 {
+		logf("Сканирование закончено: файлов %d, фильмов в базе %d", len(found), n)
+	}
+	s.ran = true
 }
 
 func readSmall(p string, max int64) ([]byte, error) {
@@ -397,7 +446,7 @@ func (s *Scanner) update(f foundFile, known map[string]*Movie, gone *[]*Movie, o
 	full := filepath.Join(d.path, f.name)
 	k := pathKey(full)
 	m := known[k]
-	isNew := false
+	isNew, renewed := false, false
 	if m == nil {
 		// Файл переехал или переименована папка: узнаём фильм по имени и размеру
 		for i, g := range *gone {
@@ -455,6 +504,9 @@ func (s *Scanner) update(f foundFile, known map[string]*Movie, gone *[]*Movie, o
 			} else {
 				if n.NfoSig != "" && n.NfoSig != sig && !n.Lock {
 					n.Edit = nil // NFO изменили — он главнее прежней правки
+				}
+				if !isNew && n.NfoSig != sig {
+					renewed = true
 				}
 				n.Nfo, n.NfoSig, n.NfoPath = meta, sig, p
 			}
@@ -540,6 +592,12 @@ func (s *Scanner) update(f foundFile, known map[string]*Movie, gone *[]*Movie, o
 	})
 	if isNew {
 		logf("Добавлен фильм: %s", full)
+		mt := n.meta()
+		s.added = append(s.added, mt.Title)
+	} else if renewed {
+		logf("Обновлено описание из NFO: %s", full)
+		mt := n.meta()
+		s.fixed = append(s.fixed, mt.Title)
 	}
 }
 

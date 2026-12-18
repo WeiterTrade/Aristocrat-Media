@@ -27,6 +27,8 @@ type Config struct {
 	KeepMissingDays int // через сколько дней убирать пропавшие фильмы; 0 — никогда
 	ScanMinutes     int
 	MaxTranscodes   int
+	NoWatch         bool   // не следить за папками
+	NoNotify        bool   // без уведомлений о новых фильмах
 	NoScenes        bool   // не делать картинки сцен
 	OldServer       string // старый Jellyfin: проверка паролей перенесённых пользователей
 }

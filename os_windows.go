@@ -187,6 +187,7 @@ const (
 	wmQuit = 0x8002
 )
 
+var trayIcon uintptr
 var trayWnd uintptr // окно значка; читается из других потоков через atomic
 
 func trayStop() {
@@ -194,6 +195,28 @@ func trayStop() {
 		n := notifyData{hwnd: h, id: 1}
 		n.size = uint32(unsafe.Sizeof(n))
 		_, _, _ = pNotify.Call(2, uintptr(unsafe.Pointer(&n)))
+	}
+}
+
+// trayTell — уведомление у часов
+func trayTell(title, text string) {
+	h := atomic.LoadUintptr(&trayWnd)
+	if h == 0 {
+		return
+	}
+	n := notifyData{hwnd: h, id: 1, flags: 0x10, infoFlags: 4, balloon: atomic.LoadUintptr(&trayIcon)}
+	n.size = uint32(unsafe.Sizeof(n))
+	put := func(to []uint16, s string) {
+		u := syscall.StringToUTF16(strings.ReplaceAll(s, "\x00", ""))
+		if len(u) > len(to) {
+			u = append(u[:len(to)-2:len(to)-2], '…', 0)
+		}
+		copy(to, u)
+	}
+	put(n.info[:], text)
+	put(n.title[:], title)
+	if r, _, _ := pNotify.Call(1, uintptr(unsafe.Pointer(&n))); r == 0 {
+		logf("Уведомление у часов не показано")
 	}
 }
 
@@ -215,6 +238,7 @@ func trayRun(m *Manager) {
 	if n.icon == 0 {
 		n.icon, _, _ = pLoadIcon.Call(0, 32512)
 	}
+	atomic.StoreUintptr(&trayIcon, n.icon)
 	add := func() bool {
 		r, _, _ := pNotify.Call(0, uintptr(unsafe.Pointer(&n)))
 		return r != 0
@@ -225,6 +249,8 @@ func trayRun(m *Manager) {
 		switch {
 		case msg == wmTray:
 			switch l & 0xFFFF {
+			case 0x0405: // щелчок по уведомлению
+				go openWindow(m.url())
 			case 0x0202: // щелчок; двойной не должен открыть два окна
 				if time.Since(clicked) > time.Second {
 					clicked = time.Now()
