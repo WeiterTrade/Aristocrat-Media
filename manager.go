@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,19 +34,22 @@ type ManagerConf struct {
 	Servers   []ServerConf
 	Domain    string
 	HTTPSPort int
+	Backup    *BackupConf
 }
 
 type Manager struct {
-	mu   sync.Mutex // меняет состав серверов
-	cfg  ManagerConf
-	dir  string
-	main *App
-	ext  map[string]*App
-	errs map[string]string
-	note string // замечание о порте основного сервера
-	once sync.Once
-	dom  *domains
-	apps atomic.Value // []*App — снимок для чтения без замка
+	mu       sync.Mutex // меняет состав серверов
+	cfg      ManagerConf
+	dir      string
+	main     *App
+	ext      map[string]*App
+	errs     map[string]string
+	portFlag int    // порт из командной строки, 0 — не задан
+	note     string // замечание о порте основного сервера
+	once     sync.Once
+	dom      *domains
+	bk       backups
+	apps     atomic.Value // []*App — снимок для чтения без замка
 }
 
 var errPort = errors.New("порт должен быть числом от 1 до 65535")
@@ -416,7 +420,26 @@ func (m *Manager) sessions(me *App, l []*hlsSession) []*hlsSession {
 
 func (m *Manager) url() string { return fmt.Sprintf("http://localhost:%d/", m.main.getPort()) }
 
-func (m *Manager) shutdown() {
+func (m *Manager) shutdown() { m.stop(nil) }
+
+// restart запускает программу заново
+func (m *Manager) restart() {
+	if os.Getenv("INVOCATION_ID") != "" { // служба Linux: заново её поднимет systemd
+		m.stop(func() { os.Exit(3) })
+		return
+	}
+	m.stop(func() {
+		exe, err := os.Executable()
+		if err == nil {
+			err = exec.Command(exe, "-data", m.dir, "-port", strconv.Itoa(m.portFlag), "-autostart", "-restarted").Start()
+		}
+		if err != nil {
+			logf("Программа не перезапустилась, запустите её ярлыком: %v", err)
+		}
+	})
+}
+
+func (m *Manager) stop(then func()) {
 	m.once.Do(func() {
 		logf("Программа останавливается")
 		trayStop()
@@ -426,6 +449,9 @@ func (m *Manager) shutdown() {
 		}
 		m.main.close()
 		_ = os.Remove(filepath.Join(m.dir, "run.json"))
+		if then != nil {
+			then()
+		}
 		os.Exit(0)
 	})
 }

@@ -88,6 +88,20 @@ func (a *App) adminPublic(w http.ResponseWriter, r *http.Request, low string) bo
 		w.WriteHeader(204)
 		go func() { time.Sleep(200 * time.Millisecond); a.mgr.shutdown() }()
 		return true
+	case "am/dir", "am/backups", "am/restore":
+		// Новый сервер без пользователей: восстановить бэкап можно только сидя за ним
+		a.st.mu.RLock()
+		setup := len(a.st.d.Users) == 0
+		a.st.mu.RUnlock()
+		if !setup || a.mgr == nil || a.id != "" || !local(r) || r.Method == "POST" && !isJSON(r) {
+			return false
+		}
+		if low == "am/dir" {
+			listDir(w, r)
+		} else {
+			a.mgr.backupAPI(w, r, low[3:])
+		}
+		return true
 	case "am/setup":
 		// Первого администратора можно создать только на самом сервере — не из интернета
 		if r.Method != "POST" || !isJSON(r) || !local(r) {
@@ -121,6 +135,41 @@ func (a *App) adminPublic(w http.ResponseWriter, r *http.Request, low string) bo
 	return false
 }
 
+// listDir — выбор папки на сервере
+func listDir(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	dirs := []M{}
+	up := ""
+	if p == "" {
+		for _, x := range roots() {
+			dirs = append(dirs, M{"name": x, "path": x})
+		}
+	} else {
+		p = filepath.Clean(p)
+		l, err := os.ReadDir(p)
+		if err != nil {
+			http.Error(w, "Папка не открывается: "+err.Error(), 400)
+			return
+		}
+		for _, e := range l {
+			n := e.Name()
+			isDir := e.IsDir()
+			if e.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				if fi, err := os.Stat(filepath.Join(p, n)); err == nil {
+					isDir = fi.IsDir()
+				}
+			}
+			if isDir && !strings.HasPrefix(n, ".") && !strings.HasPrefix(n, "$") {
+				dirs = append(dirs, M{"name": n, "path": filepath.Join(p, n)})
+			}
+		}
+		if x := filepath.Dir(p); x != p {
+			up = x
+		}
+	}
+	writeJSON(w, M{"path": p, "up": up, "dirs": dirs})
+}
+
 func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[string]string, me *User) {
 	op := ""
 	if len(s) > 1 {
@@ -137,6 +186,14 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 			return
 		}
 		a.mgr.admin(w, r, s)
+		return
+	}
+	if op == "backup" || op == "backupnow" || op == "backups" || op == "restore" {
+		if a.mgr == nil || a.id != "" {
+			http.NotFound(w, r)
+			return
+		}
+		a.mgr.backupAPI(w, r, op)
 		return
 	}
 	var b struct {
@@ -194,37 +251,7 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		out["playing"] = play
 		writeJSON(w, out)
 	case "GET dir":
-		p := r.URL.Query().Get("path")
-		dirs := []M{}
-		up := ""
-		if p == "" {
-			for _, x := range roots() {
-				dirs = append(dirs, M{"name": x, "path": x})
-			}
-		} else {
-			p = filepath.Clean(p)
-			l, err := os.ReadDir(p)
-			if err != nil {
-				bad("Папка не открывается: " + err.Error())
-				return
-			}
-			for _, e := range l {
-				n := e.Name()
-				isDir := e.IsDir()
-				if e.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-					if fi, err := os.Stat(filepath.Join(p, n)); err == nil {
-						isDir = fi.IsDir()
-					}
-				}
-				if isDir && !strings.HasPrefix(n, ".") && !strings.HasPrefix(n, "$") {
-					dirs = append(dirs, M{"name": n, "path": filepath.Join(p, n)})
-				}
-			}
-			if x := filepath.Dir(p); x != p {
-				up = x
-			}
-		}
-		writeJSON(w, M{"path": p, "up": up, "dirs": dirs})
+		listDir(w, r)
 	case "POST library":
 		var paths []string
 		for _, p := range b.Paths {

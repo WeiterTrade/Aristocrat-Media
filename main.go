@@ -98,6 +98,7 @@ func main() {
 	auto := flag.Bool("autostart", false, "запуск вместе с Windows: сразу в трей, без окна")
 	quit := flag.Bool("quit", false, "остановить работающую программу")
 	setAuto := flag.String("set-autostart", "", "on — запускать вместе с Windows в трее, window — с окном, off — не запускать")
+	again := flag.Bool("restarted", false, "запуск после восстановления бэкапа")
 	flag.Parse()
 	debug.SetGCPercent(50) // память важнее скорости
 
@@ -118,6 +119,12 @@ func main() {
 	if err := os.MkdirAll(*data, 0o755); err != nil {
 		alert("Не удалось создать папку данных: " + err.Error())
 		os.Exit(1)
+	}
+	if *again {
+		time.Sleep(time.Second)
+		for i := 0; i < 60 && running(*data) != 0; i++ {
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
 	if p := running(*data); p != 0 {
 		base := fmt.Sprintf("http://localhost:%d/", p)
@@ -152,7 +159,10 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	m := &Manager{dir: *data, ext: map[string]*App{}, errs: map[string]string{}, dom: newDomains(*data)}
+	m := &Manager{dir: *data, ext: map[string]*App{}, errs: map[string]string{}, dom: newDomains(*data), portFlag: *port}
+	if err := finishRestore(*data); err != nil {
+		fatal(err)
+	}
 	if err := m.load(); err != nil {
 		fatal(err)
 	}
@@ -162,6 +172,13 @@ func main() {
 	}
 	var ln net.Listener
 	var err error
+	for i := 0; *again && i < 20; i++ { // прежний запуск ещё освобождает порт
+		if ln, err = listen(want); err == nil {
+			_ = ln.Close()
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 	for p := want; p < want+20; p++ { // порт занят — запускаемся на соседнем, чтобы настройки открылись
 		used := false
 		for _, c := range m.cfg.Servers {
@@ -191,6 +208,7 @@ func main() {
 		logf("Не найден ffmpeg/ffprobe: просмотр на Android и сведения о файлах работать не будут")
 	}
 	m.startAll()
+	go m.backupLoop()
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
