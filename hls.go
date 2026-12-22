@@ -34,6 +34,7 @@ type hlsOpt struct {
 	vbr, abr   int
 	channels   int
 	segLen     float64
+	aidx       int // выбранная звуковая дорожка (абсолютный индекс потока); -1 — по умолчанию
 }
 
 type hlsSession struct {
@@ -254,10 +255,11 @@ func (s *hlsSession) run(n int) error {
 		args = append(args, "-ss", ts(at))
 	}
 	args = append(args, "-copyts", "-i", "file:"+s.path)
-	v, au := s.probe.video(), s.probe.audio()
+	v := s.probe.video()
+	au := s.probe.audios(s.opt.aidx) // выбранная дорожка или ВСЕ (чтобы плеер показывал список)
 	args = append(args, "-map", fmt.Sprintf("0:%d", v.Index))
-	if au != nil {
-		args = append(args, "-map", fmt.Sprintf("0:%d", au.Index))
+	for _, a := range au {
+		args = append(args, "-map", fmt.Sprintf("0:%d", a.Index))
 	}
 	args = append(args, "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1")
 	if s.opt.trans {
@@ -278,15 +280,18 @@ func (s *hlsSession) run(n int) error {
 	} else {
 		args = append(args, "-c:v", "copy")
 	}
-	if au != nil {
-		if !s.opt.trans && (au.Codec == "aac" || au.Codec == "mp3") {
+	if len(au) > 0 {
+		copyOK := !s.opt.trans
+		for _, a := range au {
+			if a.Codec != "aac" && a.Codec != "mp3" {
+				copyOK = false
+			}
+		}
+		if copyOK {
 			args = append(args, "-c:a", "copy")
 		} else {
-			ch := au.Chs
-			if ch > s.opt.channels {
-				ch = s.opt.channels
-			}
-			if ch < 1 {
+			ch := s.opt.channels
+			if ch < 1 || ch > 8 {
 				ch = 2
 			}
 			br := s.opt.abr
@@ -297,6 +302,16 @@ func (s *hlsSession) run(n int) error {
 				}
 			}
 			args = append(args, "-c:a", "aac", "-ac", strconv.Itoa(ch), "-b:a", strconv.Itoa(br), "-ar", "48000")
+		}
+		// Подписи дорожек (язык/название), чтобы плеер показывал их различимо —
+		// добавляем после -map_metadata -1, который снял общие метаданные.
+		for i, a := range au {
+			if a.Lang != "" && a.Lang != "und" {
+				args = append(args, fmt.Sprintf("-metadata:s:a:%d", i), "language="+a.Lang)
+			}
+			if a.Title != "" {
+				args = append(args, fmt.Sprintf("-metadata:s:a:%d", i), "title="+a.Title)
+			}
 		}
 	}
 	args = append(args, "-max_muxing_queue_size", "4096", "-avoid_negative_ts", "disabled", "-output_ts_offset", ts(tsShift), "-muxdelay", "0", "-muxpreload", "0",

@@ -1226,6 +1226,12 @@ func (a *App) hlsFor(w http.ResponseWriter, r *http.Request, id string, q map[st
 	if !o.trans {
 		o = hlsOpt{segLen: 4, channels: o.channels}
 	}
+	// Выбранная в плеере звуковая дорожка (AudioStreamIndex). Входит в ключ сессии,
+	// поэтому при смене дорожки запускается новый поток, а не отдаётся старый.
+	o.aidx = -1
+	if v := q["audiostreamindex"]; v != "" {
+		o.aidx = atoi(v)
+	}
 	s, err := a.hls.session(id, &m, q["playsessionid"], i.deviceID, o)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)

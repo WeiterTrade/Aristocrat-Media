@@ -172,3 +172,35 @@ func (p *Probe) audio() *Stream {
 	}
 	return first
 }
+
+// audioAt возвращает звуковую дорожку с заданным абсолютным индексом потока
+// (как в MediaStreams/AudioStreamIndex); при idx < 0 или отсутствии такой
+// дорожки — дорожку по умолчанию.
+func (p *Probe) audioAt(idx int) *Stream {
+	if idx >= 0 {
+		for i := range p.Streams {
+			if s := &p.Streams[i]; s.Type == "audio" && s.Index == idx {
+				return s
+			}
+		}
+	}
+	return p.audio()
+}
+
+// audios возвращает дорожки для вывода в поток: при idx >= 0 — только выбранную,
+// иначе ВСЕ звуковые дорожки, чтобы плеер показывал их список для выбора.
+func (p *Probe) audios(idx int) []*Stream {
+	if idx >= 0 {
+		if s := p.audioAt(idx); s != nil {
+			return []*Stream{s}
+		}
+		return nil
+	}
+	var out []*Stream
+	for i := range p.Streams {
+		if p.Streams[i].Type == "audio" {
+			out = append(out, &p.Streams[i])
+		}
+	}
+	return out
+}
