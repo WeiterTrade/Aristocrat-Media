@@ -376,10 +376,17 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case get && (at(2) == "master.m3u8" || at(2) == "main.m3u8"):
 			a.m3u8(w, r, id, at(2) == "master.m3u8", q, i, u)
 			return
+		case get && strings.HasPrefix(at(2), "audio_") && strings.HasSuffix(at(2), ".m3u8"):
+			a.audioM3U8(w, r, id, atoi(strings.TrimSuffix(strings.TrimPrefix(at(2), "audio_"), ".m3u8")), q, i, u)
+			return
 		case get && at(2) == "hls1":
 			n, err := strconv.Atoi(strings.TrimSuffix(at(4), ".ts"))
 			if err != nil {
 				http.NotFound(w, r)
+				return
+			}
+			if strings.HasPrefix(at(3), "audio_") {
+				a.audioSegment(w, r, id, atoi(strings.TrimPrefix(at(3), "audio_")), n, q, i, u)
 				return
 			}
 			a.segment(w, r, id, n, q, i, u)
@@ -1232,6 +1239,7 @@ func (a *App) hlsFor(w http.ResponseWriter, r *http.Request, id string, q map[st
 	if v := q["audiostreamindex"]; v != "" {
 		o.aidx = atoi(v)
 	}
+	o.noaudio = q["noaudio"] == "1" // video-only вариант при нескольких аудиодорожках
 	s, err := a.hls.session(id, &m, q["playsessionid"], i.deviceID, o)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -1269,13 +1277,99 @@ func (a *App) m3u8(w http.ResponseWriter, r *http.Request, id string, master boo
 		if br < 100000 {
 			br = 5000000
 		}
-		out = fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d\nmain.m3u8?%s\n", br, br, wd, ht, query)
+		auds := s.probe.audios(-1)
+		if len(auds) >= 2 {
+			// Несколько звуковых дорожек: объявляем каждую отдельной HLS-дорожкой,
+			// а видео — отдельным потоком без звука. Тогда плеер (ExoPlayer, hls.js,
+			// VLC) показывает список дорожек и переключает их на лету, как в Jellyfin.
+			defIdx := 0
+			for k, a2 := range auds {
+				if a2.Default {
+					defIdx = k
+					break
+				}
+			}
+			var b strings.Builder
+			b.WriteString("#EXTM3U\n")
+			for k, a2 := range auds {
+				lang := a2.Lang
+				if lang == "" {
+					lang = "und"
+				}
+				def := "NO"
+				if k == defIdx {
+					def = "YES"
+				}
+				fmt.Fprintf(&b, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"%s\",LANGUAGE=\"%s\",AUTOSELECT=YES,DEFAULT=%s,URI=\"audio_%d.m3u8?%s\"\n",
+					audioLabel(a2, k), lang, def, k, query)
+			}
+			fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,AUDIO=\"aud\"\nmain.m3u8?%s&noaudio=1\n", br, br, wd, ht, query)
+			out = b.String()
+		} else {
+			out = fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d\nmain.m3u8?%s\n", br, br, wd, ht, query)
+		}
 	} else {
 		out = s.playlist(query)
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, out)
+}
+
+// audioM3U8 отдаёт плейлист отдельной звуковой дорожки k.
+func (a *App) audioM3U8(w http.ResponseWriter, r *http.Request, id string, k int, q map[string]string, i authInfo, u *User) {
+	if q["playsessionid"] == "" {
+		q["playsessionid"] = "d" + hashID(i.deviceID + i.token)[:16]
+	}
+	s := a.hlsFor(w, r, id, q, i, u)
+	if s == nil {
+		return
+	}
+	if k < 0 || k >= len(s.probe.audios(-1)) {
+		http.NotFound(w, r)
+		return
+	}
+	v := url.Values{}
+	for kk, x := range q {
+		v.Set(kk, x)
+	}
+	v.Set("api_key", i.token)
+	v.Set("deviceid", i.deviceID)
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, s.audioPlaylistText(k, v.Encode()))
+}
+
+// audioSegment отдаёт один кусок звуковой дорожки k (перекодированный в AAC).
+func (a *App) audioSegment(w http.ResponseWriter, r *http.Request, id string, k, n int, q map[string]string, i authInfo, u *User) {
+	s := a.hlsFor(w, r, id, q, i, u)
+	if s == nil {
+		return
+	}
+	auds := s.probe.audios(-1)
+	if k < 0 || k >= len(auds) || n < 0 || n+1 >= len(s.seg) {
+		http.NotFound(w, r)
+		return
+	}
+	out := filepath.Join(s.dir, fmt.Sprintf("aud_%d_%d.ts", k, n))
+	if _, err := os.Stat(out); err != nil {
+		if err := audioSegFile(s.path, auds[k].Index, s.seg[n], s.seg[n+1]-s.seg[n], out); err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			http.Error(w, "звуковая дорожка не готова", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	fh, err := os.Open(out)
+	if err != nil {
+		http.Error(w, "кусок удалён, повторите", http.StatusServiceUnavailable)
+		return
+	}
+	defer fh.Close()
+	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, "", time.Time{}, fh)
 }
 
 func (a *App) segment(w http.ResponseWriter, r *http.Request, id string, n int, q map[string]string, i authInfo, u *User) {

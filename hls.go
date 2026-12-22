@@ -34,7 +34,8 @@ type hlsOpt struct {
 	vbr, abr   int
 	channels   int
 	segLen     float64
-	aidx       int // выбранная звуковая дорожка (абсолютный индекс потока); -1 — по умолчанию
+	aidx       int  // выбранная звуковая дорожка (абсолютный индекс потока); -1 — по умолчанию
+	noaudio    bool // video-only вариант (звук идёт отдельными HLS-дорожками)
 }
 
 type hlsSession struct {
@@ -256,7 +257,10 @@ func (s *hlsSession) run(n int) error {
 	}
 	args = append(args, "-copyts", "-i", "file:"+s.path)
 	v := s.probe.video()
-	au := s.probe.audios(s.opt.aidx) // выбранная дорожка или ВСЕ (чтобы плеер показывал список)
+	var au []*Stream
+	if !s.opt.noaudio { // video-only вариант отдаёт звук отдельными HLS-дорожками
+		au = s.probe.audios(s.opt.aidx) // выбранная дорожка или ВСЕ (чтобы плеер показывал список)
+	}
 	args = append(args, "-map", fmt.Sprintf("0:%d", v.Index))
 	for _, a := range au {
 		args = append(args, "-map", fmt.Sprintf("0:%d", a.Index))
@@ -611,4 +615,69 @@ func (s *hlsSession) playlist(query string) string {
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
+}
+
+// audioPlaylistText — плейлист отдельной звуковой дорожки k с теми же границами
+// кусков, что и видео (для синхронности).
+func (s *hlsSession) audioPlaylistText(k int, query string) string {
+	var b strings.Builder
+	max := 0.0
+	for i := 1; i < len(s.seg); i++ {
+		max = math.Max(max, s.seg[i]-s.seg[i-1])
+	}
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-INDEPENDENT-SEGMENTS\n", int(math.Ceil(max)))
+	for i := 0; i+1 < len(s.seg); i++ {
+		fmt.Fprintf(&b, "#EXTINF:%.4f,\nhls1/audio_%d/%d.ts?%s\n", s.seg[i+1]-s.seg[i], k, i, query)
+	}
+	b.WriteString("#EXT-X-ENDLIST\n")
+	return b.String()
+}
+
+// audioSegFile извлекает одну звуковую дорожку в кусок [t0, t0+dur] и перекодирует
+// в AAC (чтобы играло на любом устройстве). Сдвиг времени tsShift — такой же, как у
+// видео, поэтому звук идёт синхронно с видеокусками.
+func audioSegFile(path string, trackIdx int, t0, dur float64, out string) error {
+	bin := tool("ffmpeg")
+	if bin == "" {
+		return fmt.Errorf("не найден ffmpeg")
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	if t0 > 0 {
+		args = append(args, "-ss", ts(t0))
+	}
+	args = append(args,
+		"-copyts", "-i", "file:"+path,
+		"-map", fmt.Sprintf("0:%d", trackIdx), "-vn",
+		"-t", ts(dur),
+		"-c:a", "aac", "-ac", "2", "-b:a", "160000", "-ar", "48000",
+		"-max_muxing_queue_size", "4096", "-avoid_negative_ts", "disabled",
+		"-output_ts_offset", ts(tsShift), "-muxdelay", "0", "-muxpreload", "0", "-mpegts_copyts", "1",
+		"-f", "mpegts", out)
+	c := exec.Command(bin, args...)
+	quiet(c)
+	return c.Run()
+}
+
+func audioLabel(s *Stream, k int) string {
+	var parts []string
+	if s.Title != "" {
+		parts = append(parts, strings.ReplaceAll(s.Title, "\"", "'"))
+	}
+	if s.Lang != "" && s.Lang != "und" {
+		parts = append(parts, strings.ToUpper(s.Lang[:1])+s.Lang[1:])
+	}
+	switch s.Chs {
+	case 1:
+		parts = append(parts, "моно")
+	case 2:
+		parts = append(parts, "стерео")
+	case 6:
+		parts = append(parts, "5.1")
+	case 8:
+		parts = append(parts, "7.1")
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("Дорожка %d", k+1)
+	}
+	return strings.Join(parts, " · ")
 }
