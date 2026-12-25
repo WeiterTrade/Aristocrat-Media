@@ -266,8 +266,10 @@ func (s *hlsSession) run(n int) error {
 	args = append(args, "-copyts", "-i", "file:"+s.path)
 	v := s.probe.video()
 	var au []*Stream
-	if !s.opt.noaudio { // video-only вариант отдаёт звук отдельными HLS-дорожками
-		au = s.probe.audios(s.opt.aidx) // выбранная дорожка или ВСЕ (чтобы плеер показывал список)
+	if !s.opt.noaudio {
+		if a := s.probe.audioAt(s.opt.aidx); a != nil { // одна дорожка: выбранная или по умолчанию
+			au = []*Stream{a}
+		}
 	}
 	args = append(args, "-map", fmt.Sprintf("0:%d", v.Index))
 	for _, a := range au {

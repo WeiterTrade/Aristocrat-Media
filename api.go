@@ -1277,37 +1277,10 @@ func (a *App) m3u8(w http.ResponseWriter, r *http.Request, id string, master boo
 		if br < 100000 {
 			br = 5000000
 		}
-		auds := s.probe.audios(-1)
-		if len(auds) >= 2 {
-			// Несколько звуковых дорожек: объявляем каждую отдельной HLS-дорожкой,
-			// а видео — отдельным потоком без звука. Тогда плеер (ExoPlayer, hls.js,
-			// VLC) показывает список дорожек и переключает их на лету, как в Jellyfin.
-			defIdx := 0
-			for k, a2 := range auds {
-				if a2.Default {
-					defIdx = k
-					break
-				}
-			}
-			var b strings.Builder
-			b.WriteString("#EXTM3U\n")
-			for k, a2 := range auds {
-				lang := a2.Lang
-				if lang == "" {
-					lang = "und"
-				}
-				def := "NO"
-				if k == defIdx {
-					def = "YES"
-				}
-				fmt.Fprintf(&b, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"%s\",LANGUAGE=\"%s\",AUTOSELECT=YES,DEFAULT=%s,URI=\"audio_%d.m3u8?%s\"\n",
-					audioLabel(a2, k), lang, def, k, query)
-			}
-			fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,AUDIO=\"aud\"\nmain.m3u8?%s&noaudio=1\n", br, br, wd, ht, query)
-			out = b.String()
-		} else {
-			out = fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d\nmain.m3u8?%s\n", br, br, wd, ht, query)
-		}
+		// Один поток: видео + ОДНА звуковая дорожка вместе. Для облака на Telegram это
+		// единственный рабочий вариант — одно последовательное чтение, без вторго потока
+		// и перемоток. Выбор дорожки — перезапросом с AudioStreamIndex (поток перезапустится).
+		out = fmt.Sprintf("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d\nmain.m3u8?%s\n", br, br, wd, ht, query)
 	} else {
 		out = s.playlist(query)
 	}
