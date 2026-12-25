@@ -1352,14 +1352,31 @@ func (a *App) audioSegment(w http.ResponseWriter, r *http.Request, id string, k,
 		return
 	}
 	out := filepath.Join(s.dir, fmt.Sprintf("aud_%d_%d.ts", k, n))
-	if _, err := os.Stat(out); err != nil {
-		if err := audioSegFile(s.path, auds[k].Index, s.seg[n], s.seg[n+1]-s.seg[n], out); err != nil {
-			if r.Context().Err() != nil {
-				return
+	next := filepath.Join(s.dir, fmt.Sprintf("aud_%d_%d.ts", k, n+1))
+	// Запускаем последовательный проход дорожки (один раз) и ждём, пока нужный кусок
+	// будет ДОПИСАН: либо начался следующий кусок, либо его размер перестал расти.
+	s.startAudioPass(k, auds[k])
+	deadline := time.Now().Add(40 * time.Second)
+	var lastSize int64 = -1
+	for {
+		fi, err := os.Stat(out)
+		if err == nil {
+			if _, e2 := os.Stat(next); e2 == nil {
+				break
 			}
-			http.Error(w, "звуковая дорожка не готова", http.StatusServiceUnavailable)
+			if fi.Size() > 0 && fi.Size() == lastSize {
+				break
+			}
+			lastSize = fi.Size()
+		}
+		if r.Context().Err() != nil {
 			return
 		}
+		if time.Now().After(deadline) {
+			http.Error(w, "звуковая дорожка готовится, повторите", http.StatusServiceUnavailable)
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 	fh, err := os.Open(out)
 	if err != nil {

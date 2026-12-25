@@ -47,14 +47,16 @@ type hlsSession struct {
 	dir                string
 	h                  *HLS
 
-	mu     sync.Mutex
-	done   map[int]string
-	cur    *hlsRun // работающий ffmpeg
-	runs   int
-	want   int
-	fails  int
-	last   time.Time
-	closed bool
+	mu         sync.Mutex
+	done       map[int]string
+	cur        *hlsRun // работающий ffmpeg
+	runs       int
+	want       int
+	fails      int
+	last       time.Time
+	closed     bool
+	audStarted map[int]bool // дорожки, для которых запущен последовательный проход
+	audCmds    []*exec.Cmd  // процессы этих проходов (чтобы убить при закрытии)
 }
 
 // hlsRun — один запуск ffmpeg: поток читается из трубы и режется на куски
@@ -123,6 +125,12 @@ func (h *HLS) close(s *hlsSession) {
 	s.closed = true
 	r := s.cur
 	s.kill()
+	for _, c := range s.audCmds { // остановить проходы звуковых дорожек
+		if c != nil && c.Process != nil {
+			_ = c.Process.Kill()
+		}
+	}
+	s.audCmds = nil
 	s.mu.Unlock()
 	if r != nil { // Windows не даст удалить папку, пока ffmpeg и запись не закончились
 		select {
@@ -633,29 +641,59 @@ func (s *hlsSession) audioPlaylistText(k int, query string) string {
 	return b.String()
 }
 
-// audioSegFile извлекает одну звуковую дорожку в кусок [t0, t0+dur] и перекодирует
-// в AAC (чтобы играло на любом устройстве). Сдвиг времени tsShift — такой же, как у
-// видео, поэтому звук идёт синхронно с видеокусками.
-func audioSegFile(path string, trackIdx int, t0, dur float64, out string) error {
+// startAudioPass запускает ОДИН ffmpeg, который читает файл ПОДРЯД (без перемоток) и
+// режет звуковую дорожку k на сегменты aud_k_%d.ts, выровненные по границам видео.
+// Запускается один раз на дорожку. Последовательное чтение дружелюбно к облачному
+// хранилищу на Telegram — в отличие от прежней нарезки по кусочкам с перемоткой,
+// из-за которой и были зависания.
+func (s *hlsSession) startAudioPass(k int, au *Stream) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.audStarted == nil {
+		s.audStarted = map[int]bool{}
+	}
+	if s.audStarted[k] {
+		s.mu.Unlock()
+		return
+	}
+	s.audStarted[k] = true
+	s.mu.Unlock()
+
 	bin := tool("ffmpeg")
 	if bin == "" {
-		return fmt.Errorf("не найден ffmpeg")
+		return
 	}
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
-	if t0 > 0 {
-		args = append(args, "-ss", ts(t0))
+	var tb []string // внутренние границы сегментов (в исходной шкале времени)
+	for i := 1; i+1 < len(s.seg); i++ {
+		tb = append(tb, ts(s.seg[i]))
 	}
-	args = append(args,
-		"-copyts", "-i", "file:"+path,
-		"-map", fmt.Sprintf("0:%d", trackIdx), "-vn",
-		"-t", ts(dur),
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-copyts", "-i", "file:" + s.path,
+		"-map", fmt.Sprintf("0:%d", au.Index), "-vn",
 		"-c:a", "aac", "-ac", "2", "-b:a", "160000", "-ar", "48000",
 		"-max_muxing_queue_size", "4096", "-avoid_negative_ts", "disabled",
 		"-output_ts_offset", ts(tsShift), "-muxdelay", "0", "-muxpreload", "0", "-mpegts_copyts", "1",
-		"-f", "mpegts", out)
+		"-f", "segment", "-segment_format", "mpegts", "-segment_time_delta", "0.1",
+		"-reset_timestamps", "0", "-segment_start_number", "0"}
+	if len(tb) > 0 {
+		args = append(args, "-segment_times", strings.Join(tb, ","))
+	}
+	args = append(args, filepath.Join(s.dir, fmt.Sprintf("aud_%d_%%d.ts", k)))
 	c := exec.Command(bin, args...)
 	quiet(c)
-	return c.Run()
+	if err := c.Start(); err != nil {
+		s.mu.Lock()
+		s.audStarted[k] = false
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	s.audCmds = append(s.audCmds, c)
+	s.mu.Unlock()
+	go func() { _ = c.Wait() }()
 }
 
 func audioLabel(s *Stream, k int) string {
