@@ -104,7 +104,7 @@ func main() {
 	flag.Parse()
 	if *catOut != "" {
 		if err := buildCatalog(*catOut, *catTime); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Printf("::error::%v\n", err) // видно на странице сборки без открытия журнала
 			os.Exit(1)
 		}
 		return

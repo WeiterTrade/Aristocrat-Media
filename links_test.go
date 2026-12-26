@@ -96,6 +96,7 @@ func TestLinks(t *testing.T) {
 	a.sc = &Scanner{a: a}
 	m.main = a
 	m.publish()
+	defer func() { m.cat.cur.Swap(nil).drop() }() // Windows не удалит открытый файл
 	st.change(false, func(d *Data) {
 		d.Config.Catalog = true
 		d.Users["u"] = &User{ID: "u", Name: "a", Pass: hashPass("secret1"), Admin: true}

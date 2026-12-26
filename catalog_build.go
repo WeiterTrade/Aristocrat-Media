@@ -114,6 +114,8 @@ func readCatalog(path string, each func(*catLine) error) error {
 	}
 }
 
+var errList = errors.New("список фильмов не составлен")
+
 type catBuilder struct {
 	wiki, data string // адреса API
 	c          http.Client
@@ -129,15 +131,14 @@ type catBuilder struct {
 func (b *catBuilder) post(api string, q url.Values, out any) error {
 	q.Set("format", "json")
 	q.Set("formatversion", "2")
-	q.Set("maxlag", "5")
 	body := q.Encode()
 	var err error
-	for try := 0; try < 8; try++ {
+	for try := 0; try < 14; try++ {
 		if d := b.pause - time.Since(b.last); d > 0 {
 			time.Sleep(d)
 		}
 		b.last = time.Now()
-		wait := time.Duration(5<<try) * time.Second
+		wait := time.Duration(5<<uint(try%6)) * time.Second
 		err = func() error {
 			r, err := http.NewRequest("POST", api, strings.NewReader(body))
 			if err != nil {
@@ -150,15 +151,15 @@ func (b *catBuilder) post(api string, q url.Values, out any) error {
 				return err
 			}
 			defer res.Body.Close()
-			if s, e := strconv.Atoi(res.Header.Get("Retry-After")); e == nil && s > 0 && s < 600 {
-				wait = time.Duration(s) * time.Second
+			if s, e := strconv.Atoi(res.Header.Get("Retry-After")); e == nil && s < 600 && time.Duration(s)*time.Second > wait {
+				wait = time.Duration(s) * time.Second // меньше своей паузы не ждём: иначе попытки кончатся за минуту
 			}
 			raw, err := io.ReadAll(io.LimitReader(res.Body, 256<<20))
 			if err != nil {
 				return err
 			}
 			if res.StatusCode != 200 {
-				return fmt.Errorf("ответ %d", res.StatusCode)
+				return fmt.Errorf("ответ %d: %.200s", res.StatusCode, raw)
 			}
 			var e struct {
 				Error *struct{ Code, Info string }
@@ -562,7 +563,7 @@ func (b *catBuilder) build(limit time.Duration) error {
 	start := time.Now()
 	till := func(k float64) time.Time { return start.Add(time.Duration(float64(limit) * k)) }
 	if err := b.list(); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errList, err)
 	}
 	// Сначала новые, потом самые давние
 	var l []*CatFilm
@@ -815,7 +816,11 @@ func buildCatalog(path string, limit time.Duration) error {
 		logf("Прошлый каталог: %d записей, людей %d", len(b.films), len(b.people))
 	}
 	if err := b.build(limit); err != nil {
-		return err
+		if len(b.films) == 0 || errors.Is(err, errList) {
+			return err
+		}
+		// Сбой посреди работы: сохраняем собранное, следующий запуск продолжит с этого места
+		fmt.Printf("::warning::Каталог собран не полностью: %v\n", err)
 	}
 	h, err := b.save(path)
 	if err != nil {

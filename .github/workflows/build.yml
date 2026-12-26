@@ -35,7 +35,14 @@ jobs:
           Get-ChildItem ff -Recurse -Include LICENSE* | Select-Object -First 1 | Copy-Item -Destination dist\ffmpeg\LICENSE.txt
           "$PWD\dist\ffmpeg" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Проверка
-        run: go test -v -timeout 10m .
+        shell: pwsh
+        run: |
+          go test -v -timeout 10m . | Tee-Object test.log
+          $code = $LASTEXITCODE
+          if ($code) {
+            Get-Content test.log | Select-String '_test\.go:|cleanup:|^panic|--- FAIL' | Select-Object -First 8 | ForEach-Object { "::error::$_" }
+            exit $code
+          }
       - name: Автоотслеживание папок (не останавливает сборку)
         continue-on-error: true
         env:
