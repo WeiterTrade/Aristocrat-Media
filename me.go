@@ -11,7 +11,7 @@ import (
 
 // sees — разрешён ли пользователю раздел, в котором лежит фильм
 func (u *User) sees(m *Movie) bool {
-	return u == nil || u.Admin || u.Libs == nil || contains(u.Libs, m.LibID)
+	return u == nil || u.Admin || u.Libs == nil || m.Link != nil || contains(u.Libs, m.LibID)
 }
 
 func (u *User) canEdit() bool  { return u.Admin || u.Edit }

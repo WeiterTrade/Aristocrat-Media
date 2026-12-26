@@ -109,6 +109,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case get && s[0] == "items" && at(2) == "images":
 		a.image(w, r, at(1), at(3), at(4), q)
 		return
+	case get && s[0] == "catalog" && at(1) == "image" && a.mgr != nil && a.mgr.cat != nil && a.catalogOn():
+		if im, ok := a.poster(at(2)); ok {
+			a.serveImage(w, r, im, 500, 0)
+			return
+		}
+		a.mgr.cat.image(w, r, at(2))
+		return
 	case get && s[0] == "users" && at(2) == "images":
 		a.st.mu.RLock()
 		var im *Img
@@ -192,6 +199,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch s[0] {
 	case "me":
 		a.me(w, r, s, u, i)
+		return
+	case "catalog":
+		a.catalog(w, r, s, q, u)
 		return
 	case "party":
 		if !u.canParty() {
@@ -412,7 +422,7 @@ func (a *App) other(w http.ResponseWriter, r *http.Request, p string) {
 	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path, r2.URL.RawPath = "/"+s[2], ""
-	if low := strings.ToLower(s[2]); !(r.Method == "GET" && strings.HasPrefix(low, "items/") && strings.Contains(low, "/images/")) {
+	if low := strings.ToLower(s[2]); !(r.Method == "GET" && (strings.HasPrefix(low, "items/") && strings.Contains(low, "/images/") || strings.HasPrefix(low, "catalog/image/"))) {
 		q := map[string]string{"api_key": r.URL.Query().Get("api_key")} // видео: ключ в адресе
 		u := a.userOf(readAuth(r, q).token)
 		if u == nil {
@@ -587,6 +597,9 @@ func (a *App) items(w http.ResponseWriter, q map[string]string, uid string, u *U
 			continue
 		}
 		x := row{m: m, mt: m.meta(), ud: a.st.d.UD[uid][m.ID]}
+		if m.Link != nil && m.Link.Hide && !filters["isresumable"] && !filters["isfavorite"] {
+			continue
+		}
 		if parent != "" {
 			if isLib && m.LibID != parent {
 				continue
@@ -740,6 +753,9 @@ func (a *App) movieDto(m *Movie, uid string, full bool) M {
 			tags[t] = i.Sig
 		}
 	}
+	if im, ok := a.st.d.Posters[m.cat()]; ok && tags["Primary"] == nil {
+		tags["Primary"] = im.Sig
+	}
 	if i, ok := m.image("Backdrop"); ok {
 		back = append(back, i.Sig)
 	}
@@ -858,6 +874,13 @@ func (a *App) source(m *Movie) M {
 		}
 	}
 	s["MediaStreams"] = st
+	if m.Link != nil {
+		s["Container"], s["IsRemote"] = strings.TrimPrefix(m.Link.Ext, "."), true
+		if m.Link.Ext == ".m3u8" { // поток смотрят только кусками
+			s["SupportsDirectPlay"], s["SupportsDirectStream"] = false, false
+		}
+		s["Name"] = m.Link.Label
+	}
 	return s
 }
 
@@ -1113,6 +1136,9 @@ func (a *App) report(w http.ResponseWriter, r *http.Request, kind string, u *Use
 
 // reachable проверяет файл прямо сейчас; если он вернулся, пометка снимается сама
 func (a *App) reachable(m *Movie) bool {
+	if m.Link != nil {
+		return true
+	}
 	fi, err := retryRead(func() (os.FileInfo, error) { return os.Stat(m.Path) })
 	if err != nil || fi.IsDir() {
 		return false
@@ -1171,6 +1197,10 @@ func (a *App) file(w http.ResponseWriter, r *http.Request, id string, attach boo
 	}
 	if !a.reachable(&m) {
 		http.Error(w, "файл временно недоступен", http.StatusNotFound)
+		return
+	}
+	if m.Link != nil {
+		a.remote(w, r, &m, attach)
 		return
 	}
 	f, err := retryRead(func() (*os.File, error) { return os.Open(m.Path) })
@@ -1408,6 +1438,9 @@ func (a *App) image(w http.ResponseWriter, r *http.Request, id, typ, idx string,
 		}
 	} else if m != nil {
 		im, ok = m.image(t)
+		if !ok && t == "Primary" {
+			im, ok = a.st.d.Posters[m.cat()]
+		}
 	} else if t == "Primary" {
 		if p := a.st.people[id]; p != nil && p.Photo.Path != "" {
 			im, ok = p.Photo, true

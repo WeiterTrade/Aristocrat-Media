@@ -1,0 +1,47 @@
+name: catalog
+
+# Собирает каталог фильмов из русской Википедии и Викиданных и выкладывает его в Releases → catalog.
+# Первая сборка идёт несколько часов. Не успеет за один раз — продолжит на следующую ночь с того же места.
+on:
+  push:
+    branches: [main]
+    paths: [catalog_build.go, .github/workflows/catalog.yml]
+  schedule:
+    - cron: "23 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GOTOOLCHAIN: local
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.20.14"
+          cache: false
+      - run: CGO_ENABLED=0 go build -o am .
+      - name: Прошлый каталог
+        run: |
+          mkdir out
+          if gh release view catalog --json assets -q '.assets[].name' > names 2>/dev/null; then
+            if grep -qx catalog.jsonl.gz names; then gh release download catalog -p catalog.jsonl.gz -D out; fi
+          fi
+      - name: Сборка каталога
+        run: ./am -build-catalog out/catalog.jsonl.gz -build-time 5h
+      - name: Releases
+        run: |
+          gh release view catalog >/dev/null 2>&1 || gh release create catalog --target "$GITHUB_SHA" --prerelease --latest=false --title "Каталог фильмов" --notes "Справочник для Aristocrat Media, видео в нём нет. Тексты: русская Википедия, лицензия CC BY-SA 4.0. Данные: Викиданные, CC0. Обновляется сам каждую ночь."
+          gh release upload catalog out/catalog.jsonl.gz --clobber
+          gh release upload catalog out/catalog.json --clobber
+          cat out/catalog.json >> "$GITHUB_STEP_SUMMARY"

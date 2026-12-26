@@ -197,6 +197,14 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		a.mgr.admin(w, r, s)
 		return
 	}
+	if op == "source" {
+		a.sourceAPI(w, r, id)
+		return
+	}
+	if op == "catalog" && a.mgr != nil && a.mgr.cat != nil {
+		a.mgr.cat.admin(a, w, r)
+		return
+	}
 	if op == "backup" || op == "backupnow" || op == "backups" || op == "restore" {
 		if a.mgr == nil || a.id != "" {
 			http.NotFound(w, r)
@@ -365,8 +373,13 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request, s []string, q map[st
 		a.sc.start(false)
 		done()
 	case "DELETE movie":
+		if m, ok := a.snap(id); ok && m.Link != nil { // видео по ссылке; без каталога — со всеми сериями
+			for _, x := range a.group(&m) {
+				a.dropLink(x)
+			}
+		}
 		a.st.change(true, func(d *Data) {
-			if m := d.Movies[id]; m != nil {
+			if m := d.Movies[id]; m != nil && m.Link == nil {
 				logf("Убран из списка вручную: %s", m.Path)
 				stash(d, m)
 				delete(d.Movies, id)

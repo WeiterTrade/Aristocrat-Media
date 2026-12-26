@@ -193,11 +193,12 @@ func (h *HLS) session(id string, m *Movie, play, device string, o hlsOpt) (*hlsS
 	if p == nil || p.Duration <= 0 {
 		return nil, fmt.Errorf("файл ещё не прочитан")
 	}
+	in := h.a.input(m)
 	var kf []float64
 	if !o.trans {
-		kf = h.a.keyframes(id, m.Path, m.sig())
+		kf = h.a.keyframes(id, in, m.sig())
 	}
-	s := &hlsSession{key: key, device: device, title: m.meta().Title, path: m.Path, opt: o, probe: p, h: h, done: map[int]string{}, last: time.Now(),
+	s := &hlsSession{key: key, device: device, title: m.meta().Title, path: in, opt: o, probe: p, h: h, done: map[int]string{}, last: time.Now(),
 		seg: segments(kf, p.Duration, o.segLen, o.trans), dir: filepath.Join(h.dir, newID())}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return nil, err
@@ -255,7 +256,7 @@ func (s *hlsSession) run(n int) error {
 	if at := s.seg[n]; at > 0 {
 		if !s.opt.trans {
 			// Без этой добавки ffmpeg начинает с предыдущего ключевого кадра и зря читает облако
-			if e := strings.ToLower(filepath.Ext(s.path)); e == ".mkv" || e == ".webm" {
+			if e := extOf(s.path); e == ".mkv" || e == ".webm" {
 				at += 0.15
 			} else {
 				at += 0.02
@@ -263,7 +264,7 @@ func (s *hlsSession) run(n int) error {
 		}
 		args = append(args, "-ss", ts(at))
 	}
-	args = append(args, "-copyts", "-i", "file:"+s.path)
+	args = append(append(args, "-copyts"), ffIn(s.path)...)
 	v := s.probe.video()
 	var au []*Stream
 	if !s.opt.noaudio {
@@ -673,13 +674,13 @@ func (s *hlsSession) startAudioPass(k int, au *Stream) {
 		tb = append(tb, ts(s.seg[i]))
 	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-copyts", "-i", "file:" + s.path,
-		"-map", fmt.Sprintf("0:%d", au.Index), "-vn",
+		"-copyts"}
+	args = append(append(args, ffIn(s.path)...), "-map", fmt.Sprintf("0:%d", au.Index), "-vn",
 		"-c:a", "aac", "-ac", "2", "-b:a", "160000", "-ar", "48000",
 		"-max_muxing_queue_size", "4096", "-avoid_negative_ts", "disabled",
 		"-output_ts_offset", ts(tsShift), "-muxdelay", "0", "-muxpreload", "0", "-mpegts_copyts", "1",
 		"-f", "segment", "-segment_format", "mpegts", "-segment_time_delta", "0.1",
-		"-reset_timestamps", "0", "-segment_start_number", "0"}
+		"-reset_timestamps", "0", "-segment_start_number", "0")
 	if len(tb) > 0 {
 		args = append(args, "-segment_times", strings.Join(tb, ","))
 	}

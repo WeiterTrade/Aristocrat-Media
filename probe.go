@@ -49,7 +49,7 @@ func (a *App) probeMovie(id string) {
 	var path, sig string
 	done := true
 	if m != nil {
-		path, sig = m.Path, m.sig()
+		path, sig = a.st.d.input(m), m.sig()
 		done = m.ProbeSig == sig
 	}
 	a.st.mu.RUnlock()
@@ -63,7 +63,7 @@ func (a *App) probeMovie(id string) {
 			return
 		}
 		if err != nil {
-			m.ProbeErr = err.Error()
+			m.ProbeErr = hideKeys(err.Error())
 			m.ProbeTries++
 			return
 		}
@@ -83,7 +83,7 @@ func runProbe(path string) (*Probe, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	c := exec.CommandContext(ctx, bin, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", "-i", "file:"+path)
+	c := exec.CommandContext(ctx, bin, append([]string{"-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters"}, ffIn(path)...)...)
 	quiet(c)
 	var errb bytes.Buffer
 	c.Stderr = &errb
@@ -138,6 +138,9 @@ func runProbe(path string) (*Probe, error) {
 		br, _ := strconv.Atoi(s.BitRate)
 		p.Streams = append(p.Streams, Stream{Index: s.Index, Type: s.Type, Codec: s.Codec, Lang: tag(s.Tags, "language"), Title: tag(s.Tags, "title"),
 			Profile: s.Profile, Width: s.Width, Height: s.Height, Chs: s.Channels, Default: s.Disposition["default"] == 1, BitRate: br})
+	}
+	if isURL(path) && p.Duration <= 0 {
+		return nil, fmt.Errorf("у видео нет длительности: прямой эфир не поддерживается")
 	}
 	if p.video() == nil {
 		return nil, fmt.Errorf("в файле нет видео (возможно, он ещё не докачан)")

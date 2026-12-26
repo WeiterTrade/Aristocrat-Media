@@ -55,7 +55,7 @@ var (
 )
 
 func logf(f string, v ...any) {
-	s := time.Now().Format("2006-01-02 15:04:05 ") + fmt.Sprintf(f, v...)
+	s := time.Now().Format("2006-01-02 15:04:05 ") + hideKeys(fmt.Sprintf(f, v...))
 	logMu.Lock()
 	defer logMu.Unlock()
 	if logMem = append(logMem, s); len(logMem) > 500 {
@@ -99,7 +99,16 @@ func main() {
 	quit := flag.Bool("quit", false, "остановить работающую программу")
 	setAuto := flag.String("set-autostart", "", "on — запускать вместе с Windows в трее, window — с окном, off — не запускать")
 	again := flag.Bool("restarted", false, "запуск после восстановления бэкапа")
+	catOut := flag.String("build-catalog", "", "собрать каталог фильмов в этот файл (для GitHub)")
+	catTime := flag.Duration("build-time", 5*time.Hour, "сколько времени отвести на сборку каталога")
 	flag.Parse()
+	if *catOut != "" {
+		if err := buildCatalog(*catOut, *catTime); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	debug.SetGCPercent(50) // память важнее скорости
 
 	if *setAuto != "" {
@@ -160,6 +169,7 @@ func main() {
 		os.Exit(1)
 	}
 	m := &Manager{dir: *data, ext: map[string]*App{}, errs: map[string]string{}, dom: newDomains(*data), portFlag: *port}
+	m.cat = newCatalog(m)
 	if err := finishRestore(*data); err != nil {
 		fatal(err)
 	}
@@ -208,6 +218,7 @@ func main() {
 		logf("Не найден ffmpeg/ffprobe: просмотр на Android и сведения о файлах работать не будут")
 	}
 	m.startAll()
+	go m.cat.loop()
 	go m.backupLoop()
 	go func() {
 		c := make(chan os.Signal, 1)

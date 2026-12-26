@@ -24,12 +24,26 @@ func (a *App) keyframes(id, path, sig string) []float64 {
 	if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &c) == nil && c.Sig == sig {
 		return c.T
 	}
-	fh, err := os.Open(path)
-	if err != nil {
-		return nil
+	var t []float64
+	var err error
+	if isURL(path) {
+		ext := a.linkExt(id)
+		if ext != ".mkv" && ext != ".webm" && ext != ".mp4" && ext != ".m4v" && ext != ".mov" {
+			return nil
+		}
+		rf, e := openRange(path)
+		if e != nil {
+			return nil
+		}
+		t, err = readKeyframes(rf, ext)
+	} else {
+		fh, e := os.Open(path)
+		if e != nil {
+			return nil
+		}
+		defer fh.Close()
+		t, err = readKeyframes(fh, strings.ToLower(filepath.Ext(path)))
 	}
-	defer fh.Close()
-	t, err := readKeyframes(fh, strings.ToLower(filepath.Ext(path)))
 	if err != nil {
 		logf("Оглавление не прочитано (%v): %s", err, path)
 		var pe *os.PathError

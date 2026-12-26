@@ -27,10 +27,12 @@ type Config struct {
 	KeepMissingDays int // через сколько дней убирать пропавшие фильмы; 0 — никогда
 	ScanMinutes     int
 	MaxTranscodes   int
-	NoWatch         bool   // не следить за папками
-	NoNotify        bool   // без уведомлений о новых фильмах
-	NoScenes        bool   // не делать картинки сцен
-	OldServer       string // старый Jellyfin: проверка паролей перенесённых пользователей
+	NoWatch         bool     // не следить за папками
+	NoNotify        bool     // без уведомлений о новых фильмах
+	NoScenes        bool     // не делать картинки сцен
+	Sources         []Source // другие медиасерверы
+	Catalog         bool     // показывать каталог фильмов
+	OldServer       string   // старый Jellyfin: проверка паролей перенесённых пользователей
 }
 
 type Actor struct {
@@ -95,6 +97,14 @@ type Movie struct {
 	ProbeTries            int
 	Scenes                []bool
 	ScenesSig             string
+	Link                  *Link `json:",omitempty"` // видео по ссылке, а не файл
+}
+
+func (m *Movie) cat() int32 {
+	if m.Link == nil {
+		return 0
+	}
+	return m.Link.Cat
 }
 
 func (m *Movie) sig() string      { return fmt.Sprintf("%d-%d", m.Size, m.MTime) }
@@ -217,6 +227,7 @@ type Data struct {
 	Tokens  map[string]*Token // sha256(токен)
 	UD      map[string]map[string]UserData
 	Pending map[string]*Pending
+	Posters map[int32]Img `json:",omitempty"` // свои постеры записей каталога
 }
 
 type personInfo struct {

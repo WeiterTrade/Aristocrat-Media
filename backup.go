@@ -557,6 +557,10 @@ func (d *Data) rebase(from, to string) {
 			m[k] = v
 		}
 	}
+	for k, v := range d.Posters {
+		fix(&v)
+		d.Posters[k] = v
+	}
 	for _, m := range d.Movies {
 		all(m.Uploaded)
 		all(m.Fallback)

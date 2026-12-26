@@ -29,12 +29,13 @@ type ServerConf struct {
 }
 
 type ManagerConf struct {
-	Port      int
-	Multi     bool
-	Servers   []ServerConf
-	Domain    string
-	HTTPSPort int
-	Backup    *BackupConf
+	Port       int
+	Multi      bool
+	Servers    []ServerConf
+	Domain     string
+	HTTPSPort  int
+	Backup     *BackupConf
+	CatalogURL string
 }
 
 type Manager struct {
@@ -49,6 +50,7 @@ type Manager struct {
 	once     sync.Once
 	dom      *domains
 	bk       backups
+	cat      *Catalog
 	newsMu   sync.Mutex
 	news     []news
 	apps     atomic.Value // []*App — снимок для чтения без замка

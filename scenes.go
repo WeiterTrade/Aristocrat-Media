@@ -85,7 +85,7 @@ func (a *App) scenesLoop() {
 		off := a.st.d.Config.NoScenes
 		var todo []*Movie
 		for _, m := range a.st.d.Movies {
-			if !m.missing() && m.Probe != nil && m.ProbeSig == m.sig() && len(m.Probe.Chapters) > 0 && m.ScenesSig != m.scenesKey() && time.Since(a.sceneFail[m.ID]) > 6*time.Hour {
+			if m.Link == nil && !m.missing() && m.Probe != nil && m.ProbeSig == m.sig() && len(m.Probe.Chapters) > 0 && m.ScenesSig != m.scenesKey() && time.Since(a.sceneFail[m.ID]) > 6*time.Hour {
 				todo = append(todo, m)
 			}
 		}
