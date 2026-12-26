@@ -391,6 +391,7 @@ func (c *Catalog) use(file string) bool {
 	if old := c.cur.Swap(d); old != nil {
 		time.AfterFunc(time.Minute, old.drop) // кто-то ещё может читать описание
 	}
+	c.say("", "")
 	logf("Каталог: записей %d, людей %d", len(d.films), len(d.people))
 	return true
 }
